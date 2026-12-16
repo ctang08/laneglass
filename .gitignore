@@ -2,3 +2,12 @@
 __pycache__/
 *.onnx
 .DS_Store
+
+# Local drive data and derived masks
+/captures/
+/predictions/
+/labels/
+
+# Training checkpoints
+*.pth
+*.pt

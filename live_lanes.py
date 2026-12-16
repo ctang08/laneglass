@@ -7,7 +7,7 @@ import numpy as np
 import onnxruntime as ort
 
 
-def overlay(session, frame):
+def predict_masks(session, frame):
     height, width = frame.shape[:2]
     scale = min(640 / width, 640 / height)
     w, h = round(width * scale), round(height * scale)
@@ -19,13 +19,23 @@ def overlay(session, frame):
     rgb /= (0.229, 0.224, 0.225)
     road, lanes = session.run(["drive_area_seg", "lane_line_seg"],
                               {"images": rgb.transpose(2, 0, 1)[None]})
-    tinted = frame.copy()
-    for scores, color in [(road, (40, 180, 50)), (lanes, (0, 255, 255))]:
+    masks = []
+    for scores in (road, lanes):
         crop = scores[0, :, y:y+h, x:x+w]
         mask = (crop[1] > crop[0]).astype(np.uint8)
-        mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
+        masks.append(cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST))
+    return masks
+
+
+def overlay_masks(frame, masks):
+    tinted = frame.copy()
+    for mask, color in zip(masks, [(40, 180, 50), (0, 255, 255)]):
         tinted[mask != 0] = color
     return cv2.addWeighted(tinted, 0.65, frame, 0.35, 0)
+
+
+def overlay(session, frame):
+    return overlay_masks(frame, predict_masks(session, frame))
 
 
 def main():
