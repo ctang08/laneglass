@@ -1,0 +1,194 @@
+# Carthing
+
+Carthing overlays a route ribbon on forward-facing iPhone video. A Mac receives video, GPS and motion over USB, plans a route locally and renders the preview. You can also replay a planned route or reconstruct the path the car actually took.
+
+**This is a research prototype.** The ribbon can appear over vehicles or in the wrong lane. Set up while parked and have a passenger observe controlled tests. Do not rely on it for driving.
+
+## Set up on macOS
+
+Run the commands from the repository root. The Python tools have been tested with Python 3.13. USB streaming uses `iproxy` from libusbmuxd. Video replay requires FFmpeg with libx264.
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+brew install libusbmuxd ffmpeg
+```
+
+- For phone capture, [install Carthing GPS](ios/README.md#install-carthing-gps) from the included Xcode project.
+- For live guidance and new plans, [build Valhalla tiles](#build-routing-tiles) for your region.
+- For pavement masks, lane demos and RibbonNet, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. The default live preview and geometry-only replay work without the weights.
+- For the neural preview, [train a RibbonNet checkpoint](nn/README.md#train-and-compare) first.
+
+## Project layout
+
+| Directory | Contents |
+| --- | --- |
+| [captures/](captures/) | Phone recorder, JPEG collector, route checks and cleanup tools |
+| [ios/](ios/) | SwiftUI app, Xcode project and [USB instructions](ios/README.md) |
+| [rendering/](rendering/) | Route planning, live preview, lane detection, replay and scoring |
+| [nn/](nn/) | RibbonNet training, inference and comparison tools |
+
+### Local data
+
+The repository excludes recordings, model weights and map data. Keep private files in the following directories. Git ignores everything under `captures/` except its top-level Python files.
+
+| Local directory | Contents |
+| --- | --- |
+| `captures/drives/` | Video, timestamps, GPS, motion, route selections and optional GPX tracks |
+| `captures/frames/` | JPEG-only sessions from the frame collector |
+| `captures/labels/` | Reference road and lane masks |
+| `captures/predictions/` | Rendered video, masks, cached features, reports and checkpoints |
+| `maps/` | OpenStreetMap downloads and local routing tiles |
+
+Derived files can contain locations or camera images. If you choose a custom output path, check it with `git check-ignore -v PATH` before staging changes.
+
+## Build routing tiles
+
+Download an OpenStreetMap `.osm.pbf` extract for your region from [Geofabrik](https://download.geofabrik.de/). Save it under `maps/` as `region.osm.pbf`, then run the build once.
+
+```sh
+.venv/bin/python -m pip install -r rendering/requirements-routing.txt
+.venv/bin/python rendering/osm_route.py build maps/region.osm.pbf
+```
+
+The default output is `maps/tiles/`. The build requires a new directory. To keep multiple regions, put `--tiles maps/another-region` before `build` and `plan`, and pass the same option to `live_navigation.py`.
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the ODbL.
+
+## Live USB preview
+
+While parked, connect the iPhone with a data cable. In Carthing GPS, select **USB** and tap **Start streaming**. Keep the app open. On the Mac run this from the project root.
+
+```sh
+.venv/bin/python rendering/live_navigation.py
+```
+
+Tap **Plan a route**, search for a place, select it and tap **Use this route**. You can do this before or after connecting. The iPhone sends the selected destination to the Mac, which calculates a route from the current GPS position using local Valhalla tiles. The Apple Maps route and its alternatives remain on the phone.
+
+- The preview follows rotation. Mount the rear camera facing forward in landscape. The first ribbon requires a reliable course (speed at least 2.5 m/s and course accuracy within 30°). After that, progress holds while stopped. Weak GPS, stale motion or a poor match can hide the ribbon.
+- The Mac automatically checks for a new route to the same destination after three unmatched, recent GPS fixes while moving. It uses the current course and switches only if the new route fits the latest position and heading better. A 15-second cooldown limits repeat requests. The ribbon stays hidden during an uncertain match. Parallel roads and wide highways can still confuse the matcher. **View or change route** followed by **Use this route** requests a fresh plan manually. **Clear route** removes the ribbon and cancels pending work.
+- The iPhone app shows the Mac's OpenStreetMap route in the streaming view, including reroutes. The route picker still shows Apple alternatives.
+- The default preview processes the latest video frame with the planned path and recent lane paint. Use `--geometry-only` to skip lane alignment or `--mount PATH` for camera calibration. YOLOP runs only with the [experimental neural preview](#experimental-neural-preview).
+- Press **Q** or **Esc** in the window, or Ctrl+C in Terminal, then tap **Stop streaming**. A disconnect ends the preview. Restart the command to reconnect. Without `--record`, preview writes no recordings or route files.
+
+### Record during live preview
+
+```sh
+.venv/bin/python rendering/live_navigation.py --record
+```
+
+This single command uses the existing USB connection. Close any previous preview or recorder first. Recording starts at the first landscape frame, even while waiting for GPS or a route. Look for **REC** in the window and the new `captures/drives/drive_*/` path in Terminal. Keep the phone in landscape. Rotating to portrait during recording ends the drive to preserve fixed video dimensions. Wait for the encoders to close before opening the files.
+
+- `video.mp4` contains the camera footage without overlays. `preview.mp4` contains the corresponding ribbon and status display. Both share the same frame indices and nominal 30 fps. The window can skip frames independently.
+- `timestamps.csv`, `gps.csv` and `imu.csv` use the recorder's existing clock and column formats. The IMU file starts with the first motion sample. Use the timestamps for actual frame intervals.
+- `route.json` contains the first successful local OpenStreetMap route. Later plans use `route_2.json`, `route_3.json` and so on. `routes.csv` records the first frame and phone uptime for each change. An empty filename means no plan was active. Without a successful plan there is no route JSON.
+- The recorder saves automatic route changes as new revisions with `properties.rerouted` set to true. Planned replay follows `routes.csv` by default. An explicit `--route` overrides the timeline. Use `preview.mp4` to see the original live rendering.
+
+## Experimental neural preview
+
+With the YOLOP weights and a [trained RibbonNet checkpoint](nn/README.md), use the same USB workflow and add `--neural`. Omit `--record` to preview without saving.
+
+```sh
+.venv/bin/python rendering/live_navigation.py --neural --record
+```
+
+The status bar shows **NN TEST** when inference is active. The model rotates short segments of the planned route and projects up to 75 m ahead. Camera field of view, the flat-road assumption and the length of the available plan still limit visibility. If the detector is warming up or its output is over half a second old, the display switches to a 45 m geometric fallback. Unmatched routes and stale motion still suppress the ribbon.
+
+## Record
+
+Start streaming in Carthing GPS in landscape with the rear camera facing forward. Run this command and stop it with Ctrl+C. Each recording gets its own folder.
+
+```sh
+.venv/bin/python captures/record_drive.py --usb
+```
+
+Use `--duration 10` for a short capture. The GPS, motion and route checks still run through `captures/record_drive.py`. To collect separate JPEG samples with a Mac camera, use `captures/collect_frames.py`.
+
+## Replay a planned route
+
+For a drive recorded with a plan, replay the latest recording or add its folder name as the first argument. Use `--all` when every recording has a plan.
+
+```sh
+.venv/bin/python rendering/replay_planned.py --geometry-only
+.venv/bin/python rendering/replay_planned.py
+```
+
+Each drive gets `planned_geometry.mp4` (phone sensors and map alone) or `planned.mp4` (also clips to YOLOP pavement and aligns with paint on straights). The matching CSV records status, distance along the plan, GPS distance to the matched road segment, heading and whether a ribbon was drawn. Coverage measures how often an overlay appeared. It cannot establish lane accuracy.
+
+### Make a new plan
+
+[Valhalla](https://pypi.org/project/pyvalhalla/) calculates a driving route locally using the [routing tiles](#build-routing-tiles). Replace the placeholders with coordinates inside your map region in **latitude longitude** order. Repeat `--via LAT LON` before `--end` for intermediate stops. GeoJSON stores coordinates in **longitude, latitude** order.
+
+```sh
+.venv/bin/python rendering/osm_route.py plan \
+  --start START_LAT START_LON --end END_LAT END_LON \
+  --output captures/predictions/trip.geojson
+
+# Keep the plan with a new recording, then render the latest drive.
+.venv/bin/python captures/record_drive.py --usb --route captures/predictions/trip.geojson
+.venv/bin/python rendering/replay_planned.py --geometry-only
+```
+
+For an existing recording, replace `--start LAT LON` with `--from-drive DRIVE_NAME` to use the first GPS fix. Pass the resulting file with `replay_planned.py DRIVE_NAME --route captures/predictions/trip.geojson`. This overrides the recorded route and uses a separate output name. Keep retrospective plans separate from evaluations of routes chosen before driving.
+
+By default, replay follows the changes in `routes.csv`. If that file is missing, it checks the capture's `route.json`, then `captures/predictions/DRIVE_NAME/planned_route.geojson`. It accepts a GeoJSON LineString or a single Feature containing one. It never substitutes `recorded_track.gpx`.
+
+### How the planned replay works
+
+At each frame the renderer checks both the phone measurement timestamp and the Mac receipt timestamp. It uses GPS course to initialize heading, gyro rotation between fixes, and speed and acceleration to estimate progress. Position, direction and previous progress select the road segment. The next 45 metres come from the fixed plan. Corners are rounded and the path is projected through the estimated camera mount. Optional visual corrections use only current and earlier frames. Use `--mount` for the same geometry settings as the driven replay below.
+
+This is a recorded simulation. It waits for a reliable initial course, holds progress at stops and suppresses guidance on stale sensors or a poor match. Replay follows saved route changes without generating new routes. Road centerlines, GPS drift, hills and approximate camera calibration can place the ribbon in the wrong lane. Use it to review recordings only.
+
+## Replay the driven path
+
+```sh
+# Latest iPhone recording
+.venv/bin/python rendering/replay_navigation.py
+
+# Illustrative interval in seconds. Replace DRIVE_NAME with a folder name.
+.venv/bin/python rendering/replay_navigation.py DRIVE_NAME --start 10 --end 30
+
+# Every compatible recording
+.venv/bin/python rendering/replay_navigation.py --all
+```
+
+Open `captures/predictions/<drive name>/replay.mp4`. Time ranges produce separate files such as `replay_10-30s.mp4`. Repeating a render replaces the matching output only after encoding succeeds. Camera-only and Mac camera recordings lack the phone frame clock required by this replay.
+
+The renderer reads `gps.csv`, `imu.csv`, `timestamps.csv` and `video.mp4`. When present, `recorded_track.gpx` must match the timestamps and coordinates in GPS. New drives work directly from the CSV without a GPX export. Recorded positions stay separate from any planned route.
+
+- Frames and motion share the phone uptime clock. GPS uses the corresponding phone Unix time. MP4 playback uses the source nominal frame rate.
+- GPS displacement establishes global heading. Rotation about the gravity axis and GPS speed reconstruct movement between fixes. Distance-based smoothing corrects positional drift and keeps the preview stable at stops.
+- The ribbon samples up to 45 metres of future travel and projects it onto an estimated flat road. It can bend before the vehicle starts turning. It disappears where travel appears reversed or too little forward path remains.
+- On straight stretches, the renderer looks for painted boundaries on both sides every five frames. It smooths the estimated lane center at two distances to adjust the ribbon's angle and horizontal position. This correction fades out when markings become unreliable, the car slows, or the next 24 metres of travel include a turn.
+- YOLOP estimates visible road every nine frames. Masks are interpolated and cached in the drive's predictions folder. `--stride 1` runs inference on every frame. `--no-mask` skips both lane alignment and road masking to show the raw projection.
+
+This is an offline reconstruction using future data. It cannot predict route choice or validate live driving guidance. The camera mount is approximate. Hills, GPS drift, cross traffic and segmentation errors can shift or clip the band. The mask does not identify the correct lane.
+
+The renderer estimates the delay in reported GPS speed by comparing speed changes with integrated phone acceleration. It shifts only the speed samples when there is enough evidence. The position, camera and gyro clocks stay unchanged.
+
+The base pitch comes from median phone gravity. The renderer applies bounded pitch and roll corrections from the smoothed IMU measurements. A comparison with the next 20 metres of travel reduces the influence of road grade. This is an estimate and can still miss the exit on a hill or at a divided road. To adjust the mount, pass `--mount path/to/mount.json` with any of the following parameters. Angles are in degrees and positive yaw points the camera left relative to the car.
+
+```json
+{
+  "height_m": 1.35,
+  "horizontal_fov_deg": 72,
+  "yaw_left_deg": 5,
+  "pitch_up_deg": 1.5,
+  "roll_deg": 0
+}
+```
+
+## Other tools
+
+- `rendering/score_drives.py` reads JPEG sessions, checks optional binary masks in `captures/labels/<drive name>/{road,lanes}/` and saves predictions. `rendering/preview_navigation.py` uses those predictions for the original straight-ahead demonstration.
+- `captures/clear_xy.py` lists JPEG sessions. Add `--drives` to list full recordings instead. `--drive NAME` or `--all` requires typing `DELETE` to permanently remove selected sessions. Neither mode removes predictions, which may contain private video or locations.
+
+## Tests
+
+The tests use synthetic inputs and temporary directories. Install `nn/requirements.txt` to include the PyTorch tests.
+
+```sh
+.venv/bin/python -m unittest discover -s captures
+.venv/bin/python -m unittest discover -s rendering
+.venv/bin/python -m unittest discover -s nn -t .
+```

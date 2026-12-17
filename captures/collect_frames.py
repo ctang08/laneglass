@@ -1,4 +1,5 @@
 """Collect unannotated camera frames as JPEGs, grouped by drive."""
+
 import argparse
 import math
 import shutil
@@ -9,7 +10,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import cv2
-
 
 RESERVE_BYTES = 512 * 1024**2
 
@@ -55,19 +55,35 @@ def collect(camera, folder, interval, duration):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", type=int, default=0, help="camera index (default: 1)")
-    parser.add_argument("--interval", type=float, default=2.0, help="seconds between frames (default: 2)")
-    parser.add_argument("--duration", type=int, default=600, help="seconds to collect (default: 600)")
-    parser.add_argument("--output", type=Path, default=Path("captures"), help="parent folder for drives")
+    parser.add_argument("--camera", type=int, default=0, help="camera index (default: %(default)s)")
+    parser.add_argument(
+        "--interval", type=float, default=2.0, help="seconds between frames (default: 2)"
+    )
+    parser.add_argument(
+        "--duration", type=int, default=600, help="seconds to collect (default: 600)"
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path(__file__).resolve().parent / "frames",
+        help="parent folder for drives",
+    )
     args = parser.parse_args()
-    if not math.isfinite(args.interval) or args.interval <= 0 or args.duration < 1 or args.camera < 0:
+    if (
+        not math.isfinite(args.interval)
+        or args.interval <= 0
+        or args.duration < 1
+        or args.camera < 0
+    ):
         parser.error("Use positive interval and duration values and a nonnegative camera index.")
 
     backend = cv2.CAP_AVFOUNDATION if sys.platform == "darwin" else cv2.CAP_ANY
     camera = cv2.VideoCapture(args.camera, backend)
     try:
         if not camera.isOpened():
-            raise SystemExit("Could not open camera. Check camera permission or try another --camera index.")
+            raise SystemExit(
+                "Could not open camera. Check camera permission or try another --camera index."
+            )
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         folder = args.output / f"drive_{timestamp()}_{uuid4().hex[:8]}"

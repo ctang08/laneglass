@@ -1,13 +1,49 @@
-.venv/
-__pycache__/
-*.onnx
+# Local environment and caches
 .DS_Store
+/.codex/
+.venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 
-# Local drive data and derived masks
-/captures/
+# Only the top-level Python tools in captures/ belong in Git.
+/captures/*
+!/captures/*.py
+
+# Legacy output folders and sessions created with --output
+/data/
+/drives/
+/frames/
 /predictions/
 /labels/
+drive_*/
 
-# Training checkpoints
+# Video, telemetry and route exports outside the default directories
+*.mp4
+*.mov
+*.avi
+*.jpg
+*.jpeg
+*.csv
+*.gpx
+*.geojson
+*.npz
+*.npy
+route.json
+route_*.json
+mount.json
+calibration.json
+
+# Local models and training checkpoints
+*.onnx
 *.pth
 *.pt
+*.ckpt
+
+# Locally built Valhalla graph and map downloads
+/maps/
+*.osm.pbf

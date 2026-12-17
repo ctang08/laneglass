@@ -1,0 +1,35 @@
+# RibbonNet
+
+RibbonNet adjusts short segments of the planned route using the camera, vehicle motion and nearby intersections. The [live preview](../README.md#experimental-neural-preview) uses it only when you pass `--neural`.
+
+## Inputs and predictions
+
+- A graph encoder aggregates the selected and alternative intersection arms and passes messages between adjacent five-metre segments. Valhalla supplies the maneuver type, side and chosen exit. A keep or merge label is a map instruction. The network has no lane-level merge or gap supervision.
+- A convolutional encoder sees grayscale camera pixels plus pavement, lane paint and vehicle detections from the frozen YOLOP network. Separately, the renderer masks the ribbon inside detected vehicle boxes and uses optical flow between detections. Boxes can miss cars or cover extra pavement. There is no vehicle trajectory prediction.
+- A GRU processes 1.2 seconds of yaw rate, forward acceleration and speed. The fused output is a bounded heading correction at each segment. The model has 14,457 trainable parameters. It uses only current or past observations in inference.
+
+Neural mode also estimates camera pitch from the last 1.5 seconds of gravity readings. It applies 75% of the difference from the default pitch, capped at 5° in either direction. Road grades can bias this estimate. Providing a calibrated `--mount` disables automatic pitch adjustment in the live preview.
+
+## Train and compare
+
+Follow the [project setup](../README.md#set-up-on-macos) and provide the YOLOP weights. Record at least three separate drives with phone video, GPS, motion and a plan. Replace `TRAIN_DRIVE`, `VALIDATION_DRIVE` and `TEST_DRIVE` below with different folder names from `captures/drives/`. Use distinct intersections for independent evaluation.
+
+Feature extraction reads every twelfth frame of `video.mp4` and caches features in `captures/predictions/`. Training uses `routes.csv` when present. Older drives can use `route.json` or `captures/predictions/<drive>/planned_route.geojson`. When a legacy Valhalla plan lacks junctions, training rebuilds them from [local tiles](../README.md#build-routing-tiles) only if the route matches every saved vertex.
+
+```sh
+.venv/bin/python -m pip install -r rendering/requirements-routing.txt -r nn/requirements.txt
+.venv/bin/python -m nn.ribbon_vision
+.venv/bin/python -m nn.train_ribbon \
+  --train TRAIN_DRIVE \
+  --validation VALIDATION_DRIVE \
+  --test TEST_DRIVE
+.venv/bin/python -m nn.replay_neural TEST_DRIVE
+```
+
+Training selects the epoch with the lowest validation position error at 5–45 m. The checkpoint and scores go to `captures/predictions/ribbon_net/model.pt` and `model.json`. Each comparison goes to `captures/predictions/<drive>/neural_comparison.mp4`. In these videos the right side includes the longer horizon, gravity-based pitch adjustment and vehicle mask as well as the network. Comparisons show every other video frame at normal playback speed and process every sensor reading. The offline detector samples the current frame every 12 frames, while the USB preview uses the latest completed asynchronous detection.
+
+## Reading the scores
+
+The reference trajectory is reconstructed offline from future GPS and motion. It is a noisy training target. Scores measure mean Euclidean distance in vehicle coordinates over matched frame/distance pairs before camera projection, paint alignment and occlusion masking. Both methods use the same evaluation distances, including an extended geometric baseline for 50–75 m. A turn sample has over 25° of cumulative planned heading change within 30 m. Samples overlap heavily. One turn can produce dozens of samples.
+
+For new training and evaluation runs, a route change or loss of match ends the usable future path. A conservative buffer excludes the preceding two seconds or 15 m of travel, whichever covers more distance. This reduces the chance of using a missed turn as the requested turn. It can also exclude valid targets on wide roads. Keep the original recordings and review branch choices separately.

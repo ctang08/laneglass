@@ -1,4 +1,5 @@
-"""List or clear camera captures. Run after stopping the frame collector."""
+"""List or clear captures or recorded drives. Stop the recorder before deleting."""
+
 import argparse
 import shutil
 from pathlib import Path
@@ -6,16 +7,23 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--drives",
+        action="store_true",
+        help="target recorded drive_* directories in the captures/drives/ folder",
+    )
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--drive", metavar="NAME", help="remove one drive folder by name")
-    choice.add_argument("--all", action="store_true", help="empty the captures folder")
+    choice.add_argument(
+        "--all", action="store_true", help="remove all listed items after confirmation"
+    )
     args = parser.parse_args()
 
-    root = Path(__file__).resolve().parent / "captures"
+    root = Path(__file__).resolve().parent / ("drives" if args.drives else "frames")
     if root.is_symlink():
-        parser.exit(1, "The captures folder is a symbolic link. Aborting.\n")
+        parser.exit(1, f"{root} is a symbolic link. Aborting.\n")
     if not root.exists():
-        print(f"No captures folder at {root}.")
+        print(f"No folder at {root}.")
         return
 
     if args.drive is not None:
@@ -27,20 +35,25 @@ def main():
             parser.error(f"No drive folder named {name} in {root}.")
         targets = [drive]
     else:
-        targets = sorted(root.iterdir())
+        targets = sorted(
+            path for path in root.glob("drive_*") if not path.is_symlink() and path.is_dir()
+        )
 
     if not targets:
-        print(f"{root} is empty.")
+        print(f"No matching items in {root}.")
         return
 
     for path in targets:
         print(path)
     if not (args.all or args.drive):
-        print("Use --drive NAME for one drive or --all for everything listed.")
+        prefix = "--drives " if args.drives else ""
+        print(f"Use {prefix}--drive NAME for one drive or {prefix}--all for everything listed.")
         return
 
     try:
-        confirmation = input("Permanently remove the listed items and their contents? Type DELETE: ")
+        confirmation = input(
+            "Permanently remove the listed items and their contents? Type DELETE: "
+        )
     except (EOFError, KeyboardInterrupt):
         confirmation = ""
     if confirmation != "DELETE":
