@@ -27,6 +27,21 @@ flowchart TD
 
 The [offline comparison](README.md#lanefuse-offline-comparison) tests a subset of the design below. Frozen UFLDv2 boundary curves, RGB, YOLOP road and paint evidence enter a sparse local ground view. A new RoadGraph, frozen Diffusion Planner route features and the existing frozen motion GRU form queries for gated attention. LaneFuse keeps RibbonNet's bounded angle output so both paths go through the same renderer. Typed markings, explicit lane connectivity and the probability grid remain proposals.
 
+### Compare the navigation encoders
+
+The [paired comparison](compare_nav_encoders.py) fits two versions of LaneFuse on the single-drive split recorded in the saved RibbonNet report. Set up the [LaneFuse assets and caches](README.md#lanefuse-offline-comparison) first. Pick an unused output directory.
+
+```sh
+.venv/bin/python -m nn.compare_nav_encoders --output captures/predictions/pretrained_fusion/nav
+```
+
+- **RoadGraph** learns one vector per segment from scratch, including maneuver and junction features. The input reserved for the planner vector stays zero.
+- **Diffusion Planner** uses its frozen route vector and a trainable projection. Fixed one-hot segment IDs take the place of graph features so the 15 queries can differ. The planner sees one resampled polyline. Both models use the plan to sample the ground, bound corrections and build the final path.
+
+For each seed from 42 through 46, both fits start with identical shared layers, shuffle order and dropout randomness. They share the same visual evidence, frozen motion GRU, fusion architecture, loss and output. Each fit keeps the epoch with the lowest 5–45 m validation error over 15 epochs. All ten checkpoints are saved before scoring the test drive.
+
+`scores.json` reports each checkpoint and the mean and sample standard deviation of the individual errors. Negative paired differences favor the planner. `predictions.npz` contains the matched frame indices, timestamps, targets, valid masks and paths. The comparison measures each encoder with its own inputs and adapter. The two encoders differ in architecture and access to junctions, so any difference cannot be attributed to pretraining alone. Repeated seeds measure training variability on a single split.
+
 ## Proposed spatial fusion
 
 ```mermaid
