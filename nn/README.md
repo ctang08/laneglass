@@ -75,6 +75,30 @@ The [inference adapter](condlanenet.py) checks the checkpoint digest, scales the
 - `coverage.csv` separates the original pair flag, raw curve count, candidate pair flag, rejection reason and sampled positions. The adapter takes the closest curves bracketing image center at row 300 that span both rows. It applies the original slope, width, convergence and center limits to those samples. The original detector fits straight lines from short paint segments and can extrapolate. The adapter only interpolates inside a predicted curve. Either method can extend over the hood.
 - In `comparison.mp4`, green curves with dots indicate a candidate pair. Orange curves are other predictions. Check the raw image for missing dividers and neighboring lanes. A pair measures detector availability. Lane identity and planned branch correctness need separate review.
 
+### Track CondLaneNet markings with vehicle motion
+
+Use [the tracker](track_condlane.py) with the same recording and its saved `predictions.jsonl`. Replace the example interval with the first and last frame of a gap. The tracker warms up on up to 60 preceding frames. Leave one timestamp after the last scored frame to measure the final duration.
+
+```sh
+.venv/bin/python -m nn.track_condlane DRIVE_NAME "$out/replay/predictions.jsonl" \
+  "$out/tracking" --start 120 --end 209
+```
+
+The [replay clock](../rendering/replay_planned.py) requires both measurement and receipt by the current frame. GPS speed and forward acceleration give travel. The gyro component along gravity gives yaw. The tracker moves ground points into the new camera frame along a constant-curvature arc. It uses the recorded mount or the [causal gravity estimate](preview_ipm.py). It never reads the offline trajectory, calibrated future poses or route targets.
+
+Each accepted CondLaneNet pair starts or replaces two tracks. A single observation can refresh one side if it is the only curve within 0.6 m of its prediction at 8, 10 and 12 m. Otherwise that side can persist for up to 0.5 s while its observed extent covers all three distances. A timing break or stale motion clears history. The bottom 30% of the image and points beyond 25 m are excluded from ground projection. Pairs must bracket the vehicle at 8 m with an estimated width of 2.2–5 m and stay ordered at all three distances. These are exploratory limits on a flat road. At a split the tracked markings can straddle more than one lane.
+
+`frames.csv` records the original `paint` and `cond` flags, motion increments, estimated widths, source frames, ages and acceptance reasons. The four controls share the same age and geometry checks.
+
+| Column | Move with travel and yaw | Refresh individual markings |
+|---|---|---|
+| `static` | No | No |
+| `coast` | Yes | No |
+| `hold` | No | Yes |
+| `motion` | Yes | Yes |
+
+`tracks.jsonl` includes projected left and right points in 640 × 360 pixels even when the pair fails. Consult the corresponding flag before using a pair. `summary.json` reports frame counts and all gaps in seconds. Inspect placement on the raw image separately, especially when a new divider appears.
+
 ## Reading the scores
 
 The reference trajectory is reconstructed offline from future GPS and motion. It is a noisy training target. Scores measure mean Euclidean distance in vehicle coordinates over matched frame/distance pairs before camera projection, paint alignment and occlusion masking. Both methods use the same evaluation distances, including an extended geometric baseline for 50–75 m. A turn sample has over 25° of cumulative planned heading change within 30 m. Samples overlap heavily. One turn can produce dozens of samples.
