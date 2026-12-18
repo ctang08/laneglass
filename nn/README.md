@@ -92,6 +92,16 @@ Every fifth usable visual pair is reserved for a check. For each, the two camera
 
 The lens uses logged intrinsics in decoded pixel coordinates where available, otherwise the configured field of view (72° by default). The fit assumes a flat local road and a rigid mount. Lens errors, moving objects, banking and changing grades can bias it. The live renderer and training pipeline do not read these offline poses.
 
+### Check IPM alignment between frames
+
+After calibration, run `.venv/bin/python -m nn.validate_ipm DRIVE_NAME` or use `--all`. The [validator](validate_ipm.py) excludes every 12-frame window sampled by the mount estimator, including rejected pairs and reprojection checks. It samples up to 120 other windows per drive (`--max-pairs`) with reliable motion and roughly 2 m of travel in at most 0.35 s. It includes turns above 3.5°/s in either direction.
+
+For each tracked pavement point, project both observations onto the ground. Use the same phone speed and gyro turn angle to move the second observation into the first frame along a circular arc. The remaining separation is **drift**. Smaller is better. The two camera models share tracks within both 20 × 25 m grids. The range bands use the mean of their two initial forward estimates. Each band needs at least five tracks per pair. A pair can contribute to several bands.
+
+The output reports the median of per-pair medians. Per-drive JSON in `captures/predictions/ipm_validation/` includes total, absolute lateral and absolute forward drift in metres. Compare `raw` with `all` to see how much track selection matters. The latter excludes the bottom fifth of either image and requires downward motion over 0.004 and total motion over 0.008 in normalized image coordinates after gyro compensation. These experimental cuts reduce matches on the hood and ambiguous paint but can also discard valid features.
+
+This measures repeatability within a recording. Nearby frames share sensor estimates and the offline tilt filter uses future data. Optical flow errors, shadows, raised objects and changing grades can all affect the score. Use independently measured ground marks to check absolute scale and lateral placement.
+
 ### Compare routes on the same BEV
 
 After exporting frames, run `.venv/bin/python -m nn.compare_ipm` to build `captures/predictions/ipm_routes/index.html`. Pass a drive name to generate a separate gallery for that drive. The original IPM files stay unchanged. Each comparison shows the raw BEV, the planned route in blue and the estimated driven path in orange. The plan is also saved as a full-resolution PNG with the original camera coverage mask.

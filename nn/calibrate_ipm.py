@@ -17,19 +17,14 @@ from .preview_ipm import frame_cameras
 from .ribbon_vision import STRIDE, cache_path, detector, extract
 
 
-def observations(drive, motion, video, shape, camera):
+def calibration_pairs(motion):
+    """Spread up to 300 candidate pairs over the recording before inspecting video."""
     pairs = list(motion.pairs(STRIDE))
-    if not pairs:
-        return {}, {}, 0
-    # Spread the computation over the entire drive, including long recordings.
-    pairs = [pairs[i] for i in np.linspace(0, len(pairs) - 1, min(300, len(pairs)), dtype=int)]
-    indices = sorted({i for a, b, _, _ in pairs for i in (a, b)})
-    lenses = {}
-    logged = 0
-    for i, _, _, _, lens in frame_cameras(drive, indices, shape):
-        if lens is not None:
-            logged += 1
-        lenses[i] = lens_parameters(camera, shape, lens)
+    return [pairs[i] for i in np.linspace(0, len(pairs) - 1, min(300, len(pairs)), dtype=int)]
+
+
+def pair_tracks(drive, motion, video, pairs):
+    """Decode ordered, disjoint pairs starting on vision cache boundaries."""
     path = cache_path(drive)
     session, masks = None, None
     if path.exists():
@@ -41,7 +36,6 @@ def observations(drive, motion, video, shape, camera):
         session = detector()
 
     prev = -1
-    train, held = {}, {}
     for i, j, travel, angle in pairs:
         frames = []
         for n in (i, j):
@@ -58,9 +52,23 @@ def observations(drive, motion, video, shape, camera):
             frames.append(frame)
             prev = n
         layers = masks[i // STRIDE] if masks is not None else extract(session, frames[0])[0][1:]
-        obs = observe(
-            tracks(*frames, layers), lenses[i], lenses[j], angle, travel, motion.gravity[i]
-        )
+        yield i, j, travel, angle, tracks(*frames, layers)
+
+
+def observations(drive, motion, video, shape, camera):
+    pairs = calibration_pairs(motion)
+    if not pairs:
+        return {}, {}, 0
+    indices = sorted({i for a, b, _, _ in pairs for i in (a, b)})
+    lenses = {}
+    logged = 0
+    for i, _, _, _, lens in frame_cameras(drive, indices, shape):
+        if lens is not None:
+            logged += 1
+        lenses[i] = lens_parameters(camera, shape, lens)
+    train, held = {}, {}
+    for i, j, travel, angle, matches in pair_tracks(drive, motion, video, pairs):
+        obs = observe(matches, lenses[i], lenses[j], angle, travel, motion.gravity[i])
         if obs is not None:
             # Reserve every fifth usable, non-overlapping pair before fitting.
             dest = held if (len(train) + len(held)) % 5 == 4 else train
