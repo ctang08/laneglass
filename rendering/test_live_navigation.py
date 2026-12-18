@@ -11,7 +11,17 @@ from unittest.mock import Mock, call, patch
 import cv2
 import numpy as np
 
-from live_navigation import COURSE, WAITING, Camera, LiveSession, PhoneFrame, draw, usb_packets
+from live_navigation import (
+    COURSE,
+    WAITING,
+    Camera,
+    LiveSession,
+    PhoneFrame,
+    draw,
+    local_route,
+    usb_packets,
+)
+from osm_route import RoadCoverageError
 from planned_route import PlannedRoute
 
 
@@ -37,7 +47,7 @@ def gps(ms=0, speed=6):
     )
 
 
-def imu(ms):
+def imu(ms, rate=0.1):
     return packet(
         "imu",
         sequence=ms,
@@ -46,7 +56,7 @@ def imu(ms):
         uptime_ns=ms * 10**6,
         acceleration_m_s2=[0, 0, 0],
         gravity_m_s2=[0, 0, 9.81],
-        rotation_rad_s=[0, 0, 0.1],
+        rotation_rad_s=[0, 0, rate],
         quaternion_xyzw=[0, 0, 0, 1],
     )
 
@@ -133,6 +143,59 @@ class LiveTests(unittest.TestCase):
         s.packet(point())
         s.snapshot(frame(30))
         self.assertEqual(len(self.pending), 2)
+
+    def test_map_ending_short_reports_the_correct_endpoint(self):
+        for endpoint, origin, target in [
+            ("start", (0.01, 0), (0.0002, 0.001)),
+            ("destination", (0, 0), (0.0002, 0.011)),
+        ]:
+            feature = {"type": "Feature", "properties": {}, "geometry": route().geojson}
+            with self.subTest(endpoint=endpoint), patch(
+                "live_navigation.plan", return_value=feature
+            ):
+                with self.assertRaises(RoadCoverageError) as failure:
+                    local_route(None, origin, target)
+                self.assertEqual(failure.exception.endpoint, endpoint)
+                self.assertAlmostEqual(failure.exception.distance, 1113, delta=3)
+
+    def test_retry_keeps_destination_and_waits_for_fresh_gps(self):
+        s = self.session
+        for data in [gps(), imu(0), point()]:
+            s.packet(data)
+        s.snapshot(frame(0))
+        self.pending[0].set_exception(RoadCoverageError("destination", 5243.2))
+        failed = s.snapshot(frame(10))
+        self.assertIn("destination", failed.status)
+        self.assertIn("5243 m", failed.match["route_error"])
+        self.assertIsNone(failed.route)
+        s.packet(gps(29000))
+        s.snapshot(frame(29000))
+        self.assertEqual(len(self.pending), 1)
+        self.assertIn("Waiting for accurate GPS", s.snapshot(frame(32000)).status)
+        self.assertEqual(len(self.pending), 1)
+        s.packet(gps(33000))
+        s.packet(imu(33000))
+        s.snapshot(frame(33000))
+        self.assertEqual(len(self.pending), 2)
+        self.pending[1].set_result(route())
+        ready = s.snapshot(frame(33010))
+        self.assertIsNotNone(ready.ahead)
+        self.assertIsNone(ready.match["route_error"])
+        self.assertEqual(ready.revision, failed.revision)
+
+    def test_clearing_destination_cancels_scheduled_retry(self):
+        s = self.session
+        for data in [gps(), imu(0), point()]:
+            s.packet(data)
+        s.snapshot(frame(0))
+        self.pending[0].set_exception(RoadCoverageError("start"))
+        self.assertIn("start", s.snapshot(frame(10)).status)
+        s.packet(packet("destination", point=None))
+        s.packet(gps(6000))
+        cleared = s.snapshot(frame(6000))
+        self.assertEqual(cleared.status, WAITING)
+        self.assertIsNone(cleared.match["route_error"])
+        self.assertEqual(len(self.pending), 1)
 
     def test_invalid_destination(self):
         for lon in (181, True, float("nan"), None):
@@ -229,6 +292,19 @@ class RerouteTests(unittest.TestCase):
         self.assertEqual(update["request"], 7)
         self.assertIs(self.session.target, self.target)
         self.assertIsNotNone(self.fix(4).ahead)
+
+    def test_changing_lanes_on_the_same_highway_does_not_start_rerouting(self):
+        self.session.nav.lane_lookup = Mock(return_value=4)
+        for sec, offset in enumerate([4, 7, 10, 12, 12, 10], 1):
+            # Integrate travel between GPS fixes, as in the real USB stream.
+            for ms in range((sec - 1) * 1000 + 10, sec * 1000, 10):
+                self.session.packet(imu(ms, rate=0))
+            snap = self.fix(sec, offset=offset / 111320)
+            self.assertIsNotNone(snap.ahead)
+        self.assertIn("Multi-lane", snap.status)
+        self.assertLessEqual(snap.ahead[0][-1], 25)
+        self.assertIs(snap.route, self.original.geojson)
+        self.submit.assert_not_called()
 
     def test_repeated_frames_spikes_stops_weak_fixes_and_arrival(self):
         self.fix(1)

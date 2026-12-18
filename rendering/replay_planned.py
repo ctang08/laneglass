@@ -5,14 +5,15 @@ import csv
 import json
 import math
 import tempfile
-from collections import Counter, deque
+from collections import Counter
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from drive_paths import PREDICTIONS, drive_id, replay_drives
-from lane_alignment import lane_center
+from lane_guidance import PaintTracker, lane_context, limit_branch
+from osm_route import DEFAULT_TILES, LaneLookup
 from planned_route import Navigator, PlannedRoute
 from replay_masks import road_masks
 from replay_navigation import Camera, draw, encoder
@@ -88,41 +89,6 @@ def recorded_routes(drive, load):
         }
 
 
-class PaintTracker:
-    """Short trailing window, gated by the planned bend, not the recorded turn."""
-
-    def __init__(self):
-        self.recent = deque(maxlen=6)
-        self.estimate = None
-
-    def update(self, i, image, ahead, speed):
-        if ahead is None or speed < 2:
-            self.recent.clear()
-            self.estimate = None
-            return None
-        s, x, y = ahead
-        k = np.searchsorted(s, 24.0)
-        angles = np.arctan2(np.diff(x[:k]), np.diff(y[:k]))
-        weight = np.clip((9 - np.degrees(np.ptp(np.unwrap(angles)))) / 6, 0.0, 1.0)
-        if i % 4 == 0:
-            self.recent.append(lane_center(image) if weight else None)
-            valid = [p for p in self.recent if p is not None]
-            if len(valid) >= 3:
-                mid = np.median(valid, axis=0)
-                count = sum(np.all(abs(p - mid) < [12, 20]) for p in valid)
-                if count >= 3:
-                    target = np.r_[mid, min(1.0, (count - 2) / 3)]
-                    self.estimate = (
-                        target if self.estimate is None else 0.5 * (self.estimate + target)
-                    )
-                elif self.estimate is not None:
-                    self.estimate[2] *= 0.5
-            else:
-                self.estimate = None
-        if self.estimate is not None:
-            return self.estimate * [1, 1, weight]
-
-
 def label(image, status):
     text = "OSM  /  PLANNED REPLAY"
     if status != "matched":
@@ -154,7 +120,7 @@ def replay(drive, args):
         if not args.route and not path.exists():
             path = folder / "planned_route.geojson"
         plans = {0: PlannedRoute.load(path)}
-    nav = Navigator()
+    nav = Navigator(lane_lookup=LaneLookup(args.tiles))
     camera = Camera(**(json.loads(args.mount.read_text()) if args.mount else {}))
     paint = PaintTracker()
     video = drive / "video.mp4"
@@ -188,6 +154,7 @@ def replay(drive, args):
                         "map_distance_m",
                         "heading_deg",
                         "drawn",
+                        "wide_match",
                     ]
                 )
                 for i, t in frames(drive, nav):
@@ -202,7 +169,9 @@ def replay(drive, args):
                     if masks:
                         # Use only past/current mask samples, never the next keyframe.
                         mask = masks.at(i - i % args.stride)
-                        alignment = paint.update(i, image, ahead, nav.speed)
+                        context = lane_context(nav, t)
+                        alignment = paint.update(i, image, ahead, nav.speed, context, t)
+                        ahead = limit_branch(ahead, context, paint.estimate)
                     drawn = draw(image, camera, ahead, nav.progress, mask, alignment)
                     status = nav.status(t)
                     if status == "matched" and not drawn:
@@ -219,6 +188,7 @@ def replay(drive, args):
                             nav.separation,
                             None if nav.heading is None else math.degrees(nav.heading) % 360,
                             int(drawn),
+                            int(nav.wide_match and status == "matched"),
                         ]
                     )
                     if i % 1500 == 0:
@@ -241,6 +211,7 @@ def main():
     )
     parser.add_argument("--stride", type=int, default=9)
     parser.add_argument("--mount", type=Path, help="JSON camera geometry")
+    parser.add_argument("--tiles", type=Path, default=DEFAULT_TILES, help="local road lookup tiles")
     args = parser.parse_args()
     if args.stride < 1 or (args.all and (args.drive or args.route)):
         parser.error("Use a positive stride. --all requires per-drive plans.")

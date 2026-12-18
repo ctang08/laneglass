@@ -3,7 +3,8 @@
 import csv
 import json
 import time
-from collections import deque
+from collections import Counter, deque
+from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from queue import Full, Queue
@@ -46,6 +47,7 @@ def _save(events, render, latest, output):
     sensors = start = None
     last_plan = None
     frame_count = route_count = 0
+    coverage = Counter()
     with ExitStack() as files:
         while (item := events.get()) is not None:
             now, event = item
@@ -77,6 +79,17 @@ def _save(events, render, latest, output):
                 )
                 changes = csv.writer(history)
                 changes.writerow(["frame", "uptime_ns", "revision", "route_file"])
+                evidence = files.enter_context(
+                    (folder / "observations.jsonl").open("w", buffering=1)
+                )
+                setup = dict(
+                    schema=1, width=raw.shape[1], height=raw.shape[0],
+                    mount=asdict(render.camera),
+                    mount_source="user" if render.custom_mount else "default",
+                    paint_enabled=not render.geometry_only,
+                    neural_preview=render.predictor is not None,
+                )
+                (folder / "camera.json").write_text(json.dumps(setup, indent=2) + "\n")
                 for stamp, line in preroll:
                     sensors(line, stamp - start)
                 preroll.clear()
@@ -93,10 +106,22 @@ def _save(events, render, latest, output):
                 changes.writerow([frame_count, event.frame.uptime_ns, event.revision, name])
                 last_plan = key
             rendered = render(event, raw.copy(), "REC")
+            row = dict(
+                frame=frame_count, sequence=event.frame.sequence, uptime_ns=event.frame.uptime_ns,
+                revision=event.revision, match=event.match, speed_m_s=float(event.speed),
+                map_lanes=event.lanes or {}, lens=event.lens, **rendered.observation,
+            )
+            line = json.dumps(row, allow_nan=False, separators=(",", ":"))
             video(raw, now, event.frame[1:], rendered.image)
+            evidence.write(line + "\n")
+            coverage["matched"] += int((event.match or {}).get("status") == "matched")
+            coverage["mapped lane choices"] += int(bool(row["map_lanes"].get("valid")))
+            coverage["lane estimates"] += int(row["lane_estimate"] is not None)
+            coverage["camera intrinsics"] += int(row["lens"] is not None)
             latest.append(rendered)
             frame_count += 1
     if folder is None:
         print("No landscape frames received. No recording saved.", flush=True)
     else:
+        print("Frame coverage " + ", ".join(f"{key} {n}/{frame_count}" for key, n in coverage.items()))
         print(f"Drive saved to {folder.resolve()}", flush=True)

@@ -57,6 +57,17 @@ Download an OpenStreetMap `.osm.pbf` extract for your region from [Geofabrik](ht
 
 The default output is `maps/tiles/`. The build requires a new directory. To keep multiple regions, put `--tiles maps/another-region` before `build` and `plan`, and pass the same option to `live_navigation.py`.
 
+### Routes across state lines
+
+The local graph needs roads for the whole trip. For trips between Maryland and Northern Virginia, include DC as well. To rebuild this regional graph, download the same date's [Geofabrik US extracts](https://download.geofabrik.de/north-america/us.html) into `maps/` using the filenames below. Merge the extracts before building so border roads connect in a single graph. The merge uses [Osmium](https://osmcode.org/osmium-tool/).
+
+```sh
+osmium merge maps/maryland-latest.osm.pbf maps/district-of-columbia-latest.osm.pbf \
+  maps/virginia-latest.osm.pbf -o maps/regional.osm.pbf
+.venv/bin/python rendering/osm_route.py --tiles maps/regional-tiles build maps/regional.osm.pbf
+.venv/bin/python rendering/live_navigation.py --tiles maps/regional-tiles --record
+```
+
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the ODbL.
 
 ## Live USB preview
@@ -70,6 +81,8 @@ While parked, connect the iPhone with a data cable. In Carthing GPS, select **US
 Tap **Plan a route**, search for a place, select it and tap **Use this route**. You can do this before or after connecting. The iPhone sends the selected destination to the Mac, which calculates a route from the current GPS position using local Valhalla tiles. The Apple Maps route and its alternatives remain on the phone.
 
 - The preview follows rotation. Mount the rear camera facing forward in landscape. The first ribbon requires a reliable course (speed at least 2.5 m/s and course accuracy within 30°). After that, progress holds while stopped. Weak GPS, stale motion or a poor match can hide the ribbon.
+- **Route ready** means the Mac has a plan and is waiting for a reliable direction of travel. **No route** means the Mac could not calculate a usable plan. It rejects a route when either endpoint is more than 300 m from the requested position. Check local map coverage or select a nearby road entrance for a large site. The Mac keeps the destination and retries with fresh GPS. Selecting a new destination bypasses the wait. Recordings retain the failure reason in `observations.jsonl` under `match.route_error`.
+- **Multi-lane road** means the car is outside the usual GPS tolerance but the closest mapped road, heading and travel distance still agree with the plan. The Mac checks nearby roads in the local tiles before allowing extra distance from the centerline. It shows up to 25 m of the road ahead from the car's position. This does not identify the lane or recommend a lane change. A nearby competing road, ramp or planned split can prevent this extension.
 - The Mac automatically checks for a new route to the same destination after three unmatched, recent GPS fixes while moving. It uses the current course and switches only if the new route fits the latest position and heading better. A 15-second cooldown limits repeat requests. The ribbon stays hidden during an uncertain match. Parallel roads and wide highways can still confuse the matcher. **View or change route** followed by **Use this route** requests a fresh plan manually. **Clear route** removes the ribbon and cancels pending work.
 - The iPhone app shows the Mac's OpenStreetMap route in the streaming view, including reroutes. The route picker still shows Apple alternatives.
 - The default preview processes the latest video frame with the planned path and recent lane paint. Use `--geometry-only` to skip lane alignment or `--mount PATH` for camera calibration. YOLOP runs only with the [experimental neural preview](#experimental-neural-preview).
@@ -85,6 +98,7 @@ This single command uses the existing USB connection. Close any previous preview
 
 - `video.mp4` contains the camera footage without overlays. `preview.mp4` contains the corresponding ribbon and status display. Both share the same frame indices and nominal 30 fps. The window can skip frames independently.
 - `timestamps.csv`, `gps.csv` and `imu.csv` use the recorder's existing clock and column formats. The IMU file starts with the first motion sample. Use the timestamps for actual frame intervals.
+- `camera.json` records image dimensions, the mount and preview settings. Each row of `observations.jsonl` records the route match, mapped lanes, paint evidence and ribbon visibility for one frame. Lens intrinsics are included when the phone supplies a matching frame sequence and timestamp. Keep both files with the private recording.
 - `route.json` contains the first successful local OpenStreetMap route. Later plans use `route_2.json`, `route_3.json` and so on. `routes.csv` records the first frame and phone uptime for each change. An empty filename means no plan was active. Without a successful plan there is no route JSON.
 - The recorder saves automatic route changes as new revisions with `properties.rerouted` set to true. Planned replay follows `routes.csv` by default. An explicit `--route` overrides the timeline. Use `preview.mp4` to see the original live rendering.
 
@@ -96,7 +110,7 @@ With the YOLOP weights and a [trained RibbonNet checkpoint](nn/README.md), use t
 .venv/bin/python rendering/live_navigation.py --neural --record
 ```
 
-The status bar shows **NN TEST** when inference is active. The model rotates short segments of the planned route and projects up to 75 m ahead. Camera field of view, the flat-road assumption and the length of the available plan still limit visibility. If the detector is warming up or its output is over half a second old, the display switches to a 45 m geometric fallback. Unmatched routes and stale motion still suppress the ribbon.
+The status bar shows **NN TEST** when inference is active. The model rotates short segments of the planned route and projects up to 75 m ahead. Camera field of view, the flat-road assumption and the length of the available plan still limit visibility. If the detector is warming up or its output is over half a second old, the display falls back to geometry for up to 45 m. The short multi-lane preview skips learned heading corrections and keeps vehicle masking when available. Unmatched routes and stale motion still suppress the ribbon.
 
 ## Record
 
@@ -118,6 +132,8 @@ For a drive recorded with a plan, replay the latest recording or add its folder 
 ```
 
 Each drive gets `planned_geometry.mp4` (phone sensors and map alone) or `planned.mp4` (also clips to YOLOP pavement and aligns with paint on straights). The matching CSV records status, distance along the plan, GPS distance to the matched road segment, heading and whether a ribbon was drawn. Coverage measures how often an overlay appeared. It cannot establish lane accuracy.
+
+Planned replay checks nearby roads with the local Valhalla tiles, just like live preview. Use `--tiles PATH` for another region. The CSV marks short multi-lane previews with `wide_match=1`. Missing tiles or unavailable lane data leave the usual distance threshold in effect. Training and neural comparison continue to use the stricter matches for their labels and scores.
 
 ### Make a new plan
 

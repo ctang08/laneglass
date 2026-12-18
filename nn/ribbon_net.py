@@ -51,8 +51,7 @@ class MotionNavigator(Navigator):
         return np.clip(result, -2.0, 2.0)
 
     def ahead(self, t):
-        if self.status(t) == "matched":
-            return self.route.ahead(self.progress, self.heading, HORIZON + 0.25)
+        return super().ahead(t, HORIZON + 0.25)
 
 
 def camera_with_tilt(camera, pitch):
@@ -95,7 +94,7 @@ def graph(route, progress, heading, path):
     arms = np.zeros((N, ARMS, 5), np.float32)
     hint = ""
     for j in route.geojson.get("properties", {}).get("junctions", []):
-        ds = route.dist[j["vertex"]] - progress
+        ds = route.vertex_dist[j["vertex"]] - progress
         if not 0 < ds <= min(path[0][-1], HORIZON):
             continue
         index = math.ceil(ds / STEP) - 1

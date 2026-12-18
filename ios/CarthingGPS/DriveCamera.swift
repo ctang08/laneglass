@@ -5,6 +5,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import Network
+import simd
 
 // One instance per USB recording. All mutable capture state lives on queue.
 // Frames and sensor lines share one TCP stream, with one send per message.
@@ -102,6 +103,9 @@ nonisolated final class DriveCamera: NSObject, AVCaptureVideoDataOutputSampleBuf
             }
         }
         if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .off }
+        if connection.isCameraIntrinsicMatrixDeliverySupported {
+            connection.isCameraIntrinsicMatrixDeliveryEnabled = true
+        }
         guard
             device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
                 $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
@@ -147,7 +151,26 @@ nonisolated final class DriveCamera: NSObject, AVCaptureVideoDataOutputSampleBuf
                 of: CIImage(cvPixelBuffer: buffer),
                 colorSpace: colorSpace, options: [quality: 0.85])
         else { return fail("Cannot encode camera frame.") }
-        var message = Data("@jpeg \(jpeg.count) \(sequence) \(uptime) \(bootUnixNS + uptime)\n".utf8)
+        // Optional metadata on the same send as the JPEG. Older recorders
+        // ignore unknown JSON lines and still parse the original JPEG header.
+        var message = Data()
+        if let data = CMGetAttachment(
+            sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix, attachmentModeOut: nil
+        ) as? Data, data.count == MemoryLayout<simd_float3x3>.size {
+            var matrix = matrix_identity_float3x3
+            _ = withUnsafeMutableBytes(of: &matrix) { data.copyBytes(to: $0) }
+            let k = matrix.columns
+            let fields: [String: Any] = [
+                "type": "camera", "version": 1, "sequence": sequence, "uptime_ns": uptime,
+                "intrinsics_px": [k.0.x, k.1.y, k.2.x, k.2.y],
+                "rotation_deg": connection.videoRotationAngle,
+            ]
+            if let line = try? JSONSerialization.data(withJSONObject: fields) {
+                message.append(line)
+                message.append(10)
+            }
+        }
+        message.append(Data("@jpeg \(jpeg.count) \(sequence) \(uptime) \(bootUnixNS + uptime)\n".utf8))
         message.append(jpeg)
         pending += 1
         link.send(

@@ -37,6 +37,8 @@ route.json
 route_*.json
 mount.json
 calibration.json
+camera.json
+observations.jsonl
 
 # Local models and training checkpoints
 *.onnx

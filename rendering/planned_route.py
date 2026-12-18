@@ -2,6 +2,7 @@
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -40,11 +41,14 @@ class PlannedRoute:
         self.origin = coords[0]
         self.scale = np.array([111320 * math.cos(math.radians(self.origin[1])), 111132])
         points = (coords - self.origin) * self.scale
-        points = points[np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 0.01]]
+        keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 0.01]
+        points = points[keep]
         if len(points) < 2:
             raise ValueError("Route has no length")
         lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
         self.dist = np.r_[0.0, np.cumsum(lengths)]
+        # Valhalla indexes the original vertices, including duplicated stops.
+        self.vertex_dist = self.dist[np.cumsum(keep) - 1]
         self.start = points[:-1]
         self.unit = np.diff(points, axis=0) / lengths[:, None]
         self.bearing = np.arctan2(*self.unit.T)
@@ -117,6 +121,8 @@ class Navigator:
     correction: float = 0.0
     course_error: float = 0.0
     position: tuple | None = None
+    lane_lookup: Callable | None = None
+    wide_match: bool = False
 
     def set_route(self, route):
         """Keep the physical heading when changing plans, including at a stop."""
@@ -125,6 +131,7 @@ class Navigator:
         self.separation = math.inf
         self.missed = 0
         self.correction = 0.0
+        self.wide_match = False
         # A plan can arrive between fixes. Match it to the last position
         # without feeding a second course update into the motion estimator.
         if self.position is not None:
@@ -153,11 +160,13 @@ class Navigator:
         stale = t - self.last_fix > 2.5
         if not (0 < accuracy <= 15 and speed >= 0 and abs(lat) <= 90 and abs(lon) <= 180):
             self.position = None
+            self.wide_match = False
             self.missed += 1
             return
         self.last_fix = t
         moving = speed >= 1.0
-        if speed >= 2.5 and 0 <= course < 360 and 0 <= course_accuracy <= 30:
+        reliable = speed >= 2.5 and 0 <= course < 360 and 0 <= course_accuracy <= 30
+        if reliable:
             angle = math.radians(course)
             if self.heading is None or stale:
                 self.heading = angle
@@ -166,20 +175,60 @@ class Navigator:
                 # GPS course trails rotation during a turn.
                 delta = wrap(angle - self.heading)
                 self.course_error = 0.32 * np.clip(delta, -0.22, 0.22)
+                reliable = abs(delta) <= math.radians(20)
         self.speed = speed if moving else 0.0
         self.position = (lat, lon, accuracy)
-        self._match(*self.position, recover=stale or self.missed >= 3)
+        self._match(*self.position, recover=stale or self.missed >= 3, reliable=reliable)
 
     @staticmethod
     def match_limit(accuracy):
         return min(13.0, max(8.0, 2.5 * accuracy))
 
-    def _match(self, lat, lon, accuracy, recover):
+    def _same_road(self, lat, lon, accuracy, match, reliable):
+        """Continue an established match across lanes, never acquire by width alone."""
+        progress, distance, angle = match
+        if (
+            self.lane_lookup is None
+            or self.progress is None
+            or self.missed
+            or accuracy > 8
+            or angle > math.radians(12)
+            or abs(progress - self.progress) > 12
+            or distance > min(20, self.separation + 5)
+            or not (reliable or (self.wide_match and self.speed < 2.5))
+        ):
+            return False
+        # A highway exit can initially look parallel to the through lanes.
+        for junction in self.route.geojson.get("properties", {}).get("junctions", []):
+            if junction.get("kind") in (
+                "fork",
+                "keep",
+                "off ramp",
+                "on ramp",
+                "merge",
+                "turn",
+                "end of road",
+            ):
+                vertex = junction["vertex"]
+                if (
+                    0 <= vertex < len(self.route.vertex_dist)
+                    and abs(self.route.vertex_dist[vertex] - progress) < 50
+                ):
+                    return False
+        lanes = self.lane_lookup(self.route, lat, lon, self.heading, progress)
+        # Heuristic allowance for half the mapped road width, capped above.
+        return lanes >= 2 and distance <= 8 + 1.8 * lanes
+
+    def _match(self, lat, lon, accuracy, recover, reliable=False):
         if self.heading is None or self.route is None:
             return
         match = self.route.match(lon, lat, self.heading, self.progress, recover)
+        outside = match is not None and match[1] > self.match_limit(accuracy)
+        self.wide_match = (
+            outside and not recover and self._same_road(lat, lon, accuracy, match, reliable)
+        )
         self.separation = math.inf if match is None else match[1]
-        if match is None or match[1] > self.match_limit(accuracy) or match[2] > 1.4:
+        if match is None or (outside and not self.wide_match) or match[2] > 1.4:
             self.missed += 1
             return
         self.missed = 0
@@ -204,7 +253,11 @@ class Navigator:
             return "end of route"
         return "matched"
 
-    def ahead(self, t):
+    def ahead(self, t, lookahead=45.0):
         if self.status(t) == "matched":
-            return self.route.ahead(self.progress, self.heading)
+            # Follow the road's shape from the car, without steering the
+            # ribbon back toward the map centerline or implying a lane change.
+            return self.route.ahead(
+                self.progress, self.heading, 25.0 if self.wide_match else lookahead
+            )
         return None

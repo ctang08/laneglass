@@ -87,5 +87,9 @@ class LivePredictor:
         stamp, revision, vision, reference, boxes = self.latest
         if revision != snap.revision or not 0 <= now - stamp <= 500_000_000:
             return None
-        path = predict(self.model, snap.ahead, snap.inputs, vision)
+        # During a wider road match, keep the short geometry and vehicle mask
+        # without inferring a lane-level maneuver from an uncertain position.
+        path = snap.ahead
+        if snap.inputs is not None:
+            path = predict(self.model, path, snap.inputs, vision)
         return path, self.occlusion.visible(image, reference, boxes)

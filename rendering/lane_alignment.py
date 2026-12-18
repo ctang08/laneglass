@@ -25,17 +25,18 @@ def paint_points(frame):
     return edges.astype(np.uint8), top
 
 
-def lane_center(frame):
-    """Return the lane midpoint at FAR and NEAR, or None on ambiguous evidence."""
+def lane_pair(frame, *, dashes=False):
+    """Fit both paint stripes. Short dashes require a separate temporal check."""
     paint, top = paint_points(frame)
-    segments = cv2.HoughLinesP(paint, 1, np.pi / 180, 22, minLineLength=37, maxLineGap=8)
+    votes, length, span, support = (13, 20, 12, 16) if dashes else (22, 37, 23, 36)
+    segments = cv2.HoughLinesP(paint, 1, np.pi / 180, votes, minLineLength=length, maxLineGap=8)
     if segments is None:
         return None
     ys, xs = np.nonzero(paint)
     ys += top
     sides = [[], []]
     for x0, y0, x1, y1 in segments.reshape(-1, 4):
-        if abs(y1 - y0) < 23:
+        if abs(y1 - y0) < span:
             continue
         slope = (x1 - x0) / (y1 - y0)
         if not 0.45 < abs(slope) < 2.4:
@@ -47,26 +48,33 @@ def lane_center(frame):
         # Count unique supported scan lines, not pixels in a thick marking.
         near = abs(xs - (x[0] + slope * (ys - FAR))) < 5
         lines = np.unique(ys[near])
-        if len(lines) < 36:
+        if len(lines) < support:
             continue
         fit = np.polyfit(ys[near], xs[near], 1)
         x = np.polyval(fit, ROWS)
         sides[side].append((len(lines), x))
-    best, center = 0, None
+    best, pair = 0, None
     for nl, left in sides[0]:
         for nr, right in sides[1]:
             width = right - left
             if not 175 < width[1] < 435 or not 1.65 < (width[1] - width[0]) / (NEAR - FAR) < 3.85:
                 continue
-            if not 10 < width[0] < 0.55 * width[1]:
+            if not 10 < width[0] < (0.65 if dashes else 0.55) * width[1]:
                 continue
             mid = (left + right) / 2
             if abs(mid[0] - WIDTH / 2) > 100 or abs(mid[1] - WIDTH / 2) > 120:
                 continue
             score = min(nl, 85) + min(nr, 85) - 0.25 * abs(width[1] - 260)
             if score > best:
-                best, center = score, mid
-    return center
+                best, pair = score, (left, right, nl, nr, paint, top)
+    return pair
+
+
+def lane_center(frame):
+    """Return the lane midpoint at FAR and NEAR, or None on ambiguous evidence."""
+    pair = lane_pair(frame)
+    if pair is not None:
+        return (pair[0] + pair[1]) / 2
 
 
 def straight_weight(track):
