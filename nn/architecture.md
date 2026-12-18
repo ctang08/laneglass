@@ -23,6 +23,10 @@ flowchart TD
 
 [RibbonNet](ribbon_net.py) repeats the same image and motion features at every route segment. Only the graph features vary by segment. [The visual input](ribbon_vision.py) has four 54 × 96 channels. The paint mask cannot tell a white dash from a yellow line. The separate [bird’s-eye view (BEV) preview](README.md#experimental-birds-eye-views) uses inverse perspective mapping (IPM) and has no path into the current MLP.
 
+## LaneFuse pilot
+
+The [offline comparison](README.md#lanefuse-offline-comparison) tests a subset of the design below. Frozen UFLDv2 boundary curves, RGB, YOLOP road and paint evidence enter a sparse local ground view. A new RoadGraph, frozen Diffusion Planner route features and the existing frozen motion GRU form queries for gated attention. LaneFuse keeps RibbonNet's bounded angle output so both paths go through the same renderer. Typed markings, explicit lane connectivity and the probability grid remain proposals.
+
 ## Proposed spatial fusion
 
 ```mermaid

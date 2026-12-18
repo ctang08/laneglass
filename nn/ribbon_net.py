@@ -164,10 +164,14 @@ class RibbonNet(nn.Module):
         _, last = self.imu(motion)
         context = torch.cat([image, last[0]], -1)[:, None].expand(-1, h.shape[1], -1)
         raw = self.head(torch.cat([h, context], -1)).squeeze(-1)
-        # Limit the correction on straights, allowing more freedom in bends.
-        bend = torch.nn.functional.max_pool1d(nodes[:, :, 3].abs().unsqueeze(1), 3, 1, 1)
-        limit = 0.085 + 0.24 * (bend.squeeze(1) * 3).clamp(0, 1)
-        return raw.tanh() * limit * nodes[:, :, 7]
+        return bound_corrections(nodes, raw)
+
+
+def bound_corrections(nodes, raw):
+    """Limit the correction on straights, allowing more freedom in bends."""
+    bend = torch.nn.functional.max_pool1d(nodes[:, :, 3].abs().unsqueeze(1), 3, 1, 1)
+    limit = 0.085 + 0.24 * (bend.squeeze(1) * 3).clamp(0, 1)
+    return raw.tanh() * limit * nodes[:, :, 7]
 
 
 def corrected(nodes, delta):

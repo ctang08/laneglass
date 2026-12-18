@@ -32,6 +32,30 @@ After saving the checkpoint and scores, the trainer moves local `--train` inputs
 
 Training selects the epoch with the lowest validation position error at 5–45 m. The checkpoint and scores go to `captures/predictions/ribbon_net/model.pt` and `model.json`. Each comparison goes to `captures/predictions/<drive>/neural_comparison.mp4`. In these videos the right side includes the longer horizon, gravity-based pitch adjustment and vehicle mask as well as the network. Comparisons show every other video frame at normal playback speed and process every sensor reading. The offline detector samples the current frame every 12 frames, while the USB preview uses the latest completed asynchronous detection.
 
+## LaneFuse offline comparison
+
+[LaneFuse](lane_fuse.py) trains a new RoadGraph, feature projections, gated cross-attention and a heading head. It copies and freezes the reference RibbonNet motion GRU. The two models share the same 15 heading corrections, bounds, training loss, path interpolation and scoring code. The live preview keeps using RibbonNet.
+
+The frozen [Diffusion Planner](https://github.com/ZhengYinan-AIR/Diffusion-Planner) route encoder uses its EMA weights. The consumer route supplies one proxy centerline sampled at 20 equal-distance points. The other 24 lane slots are empty. The [adapter](lane_features.py) converts right/forward to forward/left and normalizes positions and displacements using the released configuration. RoadGraph retains maneuver and junction choices separately.
+
+The [UFLDv2](https://github.com/cfzd/Ultra-Fast-Lane-Detection-v2) detector supplies up to four boundary curves per RGB frame. The current adapter uses the TuSimple anchor layout. It does not classify line color, dash style or crosswalks. LaneFuse samples those curves, RGB and YOLOP pavement and paint masks at 17 lateral offsets per station from 5 to 25 m. This uses the flat-road camera projection with causal tilt. All 15 route queries can attend to these 85 samples. Camera coverage and vehicle occlusion mask out unavailable observations.
+
+Start with an existing single-drive RibbonNet checkpoint, its adjacent JSON report and dense YOLOP caches for its three drives. The [planner checkpoint](https://huggingface.co/ZhengYinan2001/Diffusion-Planner) and [UFLDv2 ONNX export](https://huggingface.co/shadow-cann/hispark-modelzoo-ufldv2) are separate local assets. Download once. The loader verifies both SHA-256 digests.
+
+```sh
+assets=captures/predictions/pretrained_fusion
+mkdir -p "$assets/weights"
+curl -fL https://huggingface.co/ZhengYinan2001/Diffusion-Planner/resolve/ae5baf1c57229c53f6309332df960ae27d35333f/model.pth -o "$assets/weights/planner.pth"
+curl -fL https://huggingface.co/shadow-cann/hispark-modelzoo-ufldv2/resolve/602d021a993d9c89f78655ecbbb5010c4c56fe4b/ufldv2.onnx -o "$assets/weights/lanes.onnx"
+run="$assets/pilot"
+.venv/bin/python -m nn.compare_lane_fuse --output "$run"
+.venv/bin/python -m nn.preview_lane_fuse "$run"
+```
+
+Choose a new output directory for each run. The [comparison](compare_lane_fuse.py) takes the split from the saved reference and selects the epoch on validation error at 5–45 m. It saves `lane_fuse.pt` before preparing test features. It leaves the reference and recording folders unchanged. Keep the two frozen assets with the checkpoint for inference.
+
+Both models use today's reviewed masks for evaluation. A historical checkpoint may have trained with different masks. Compare the paired numbers in `scores.json` and the per-frame paths in `predictions.npz`. The [preview](preview_lane_fuse.py) checks that both paths reproduce the saved predictions and renders `comparison.mp4` plus `midpoint.jpg`. Playback includes scored samples only, skipping gaps, with identical camera and vehicle masks and no paint realignment. This is a whole-model comparison. It cannot isolate gains from a particular encoder.
+
 ## Reading the scores
 
 The reference trajectory is reconstructed offline from future GPS and motion. It is a noisy training target. Scores measure mean Euclidean distance in vehicle coordinates over matched frame/distance pairs before camera projection, paint alignment and occlusion masking. Both methods use the same evaluation distances, including an extended geometric baseline for 50–75 m. A turn sample has over 25° of cumulative planned heading change within 30 m. Samples overlap heavily. One turn can produce dozens of samples.

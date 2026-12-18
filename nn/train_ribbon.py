@@ -39,10 +39,10 @@ def examples(drive, *, image_count=None):
         )
 
 
-def dataset(drive):
+def dataset(drive, *, with_frames=False):
     with np.load(cache_path(drive)) as cached:
         images = cached["images"]
-    rows, paths = [], []
+    rows, paths, frames = [], [], []
     excluded = 0
     for i, nodes, arms, motion, target, valid, speed, path, usable in examples(
         drive, image_count=len(images)
@@ -52,6 +52,7 @@ def dataset(drive):
             continue
         rows.append((nodes, arms, images[i // STRIDE] / 255.0, motion, target, usable, speed))
         paths.append(path)
+        frames.append(i)
     if excluded:
         print(
             f"{drive.name}: excluded {excluded} distance targets at route boundaries or by review."
@@ -59,12 +60,15 @@ def dataset(drive):
     if not rows:
         raise ValueError(f"No matched samples in {drive}")
     tensors = tuple(torch.tensor(np.asarray(v), dtype=torch.float32) for v in zip(*rows))
+    if with_frames:
+        return tensors, paths, np.asarray(frames)
     return tensors, paths
 
 
 def loss(model, batch):
-    nodes, arms, vision, imu, target, valid, speed = batch
-    delta = model(nodes, arms, vision, imu)
+    *inputs, target, valid, speed = batch
+    nodes = inputs[0]
+    delta = model(*inputs)
     pred = corrected(nodes, delta)
     # Reduce dominance of long red lights and distant, noisier GPS labels.
     weight = valid * torch.where(speed[:, None] < 1.0, 0.15, 1.0)
@@ -81,10 +85,11 @@ def loss(model, batch):
 
 
 @torch.no_grad()
-def evaluate(model, data):
+def evaluate(model, data, *, return_predictions=False):
     tensors, paths = data
-    nodes, arms, images, motion, target, valid, speed = tensors
-    delta = model.eval()(nodes, arms, images, motion).numpy()
+    *inputs, target, valid, speed = tensors
+    nodes = inputs[0]
+    delta = model.eval()(*inputs).numpy()
     base = np.stack([sample(path) for path in paths])
     predicted = np.stack([sample(apply_delta(p, d)) for p, d in zip(paths, delta)])
     # Evaluate both methods on exactly the same valid (frame, distance) pairs.
@@ -106,12 +111,15 @@ def evaluate(model, data):
                 geometry_m=float(errors[0][mask].mean()),
                 network_m=float(errors[1][mask].mean()),
             )
+    if return_predictions:
+        return stats, delta, predicted
     return stats
 
 
-def train(train_data, validation, epochs):
+def train(train_data, validation, epochs, *, model=None):
     inputs = train_data
-    model = RibbonNet()
+    if model is None:
+        model = RibbonNet()
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002, weight_decay=0.02)
     best, weights, selected = float("inf"), None, 0
     for epoch in range(1, epochs + 1):
