@@ -56,6 +56,25 @@ Choose a new output directory for each run. The [comparison](compare_lane_fuse.p
 
 Both models use today's reviewed masks for evaluation. A historical checkpoint may have trained with different masks. Compare the paired numbers in `scores.json` and the per-frame paths in `predictions.npz`. The [preview](preview_lane_fuse.py) checks that both paths reproduce the saved predictions and renders `comparison.mp4` plus `midpoint.jpg`. Playback includes scored samples only, skipping gaps, with identical camera and vehicle masks and no paint realignment. This is a whole-model comparison. It cannot isolate gains from a particular encoder.
 
+## Compare CondLaneNet with the original paint detector
+
+The [offline comparison](compare_condlane.py) runs the frozen [CondLaneNet-L CULane model](https://github.com/aliyun/conditional-lane-detection/tree/c57b242deea809800d1bb3ec547f12cc357ce95b) and [the original paired-stripe detector](../rendering/lane_guidance.py) on every raw phone frame, before tracking, map filtering or rendering. It leaves the live detector and training caches alone. Use the project environment, FFmpeg for video and a new output directory per drive. Replace `DRIVE_NAME` with a recording folder name. Use `--device cpu` without Apple Metal.
+
+```sh
+.venv/bin/python -m pip install -r nn/requirements.txt torchvision==0.29.2
+out=captures/predictions/condlane
+mkdir -p "$out"
+curl -fL https://virutalbuy-public.oss-cn-hangzhou.aliyuncs.com/share/CondLaneNet/models/culane/culane_large.pth -o "$out/culane_large.pth"
+.venv/bin/python -m nn.compare_condlane DRIVE_NAME --weights "$out/culane_large.pth" \
+  --output "$out/replay" --device mps --batch 4 --video
+```
+
+The [inference adapter](condlanenet.py) checks the checkpoint digest, scales the CULane top crop to the phone frame height, resizes to 800 × 320 and uses the published BGR normalization and 0.5 peak threshold. It processes each image independently. The released inference code shares mask features with the offset head and retains the last peak within each duplicate group. The adapter follows both conventions.
+
+- `predictions.jsonl` holds phone time in seconds, frame number, source dimensions, original left and right fits and every decoded curve with its seed score. Coordinates use the 640 × 360 analysis image. Each original fit gives x at rows 220 and 300. Each curve contains (x, y) points.
+- `coverage.csv` separates the original pair flag, raw curve count, candidate pair flag, rejection reason and sampled positions. The adapter takes the closest curves bracketing image center at row 300 that span both rows. It applies the original slope, width, convergence and center limits to those samples. The original detector fits straight lines from short paint segments and can extrapolate. The adapter only interpolates inside a predicted curve. Either method can extend over the hood.
+- In `comparison.mp4`, green curves with dots indicate a candidate pair. Orange curves are other predictions. Check the raw image for missing dividers and neighboring lanes. A pair measures detector availability. Lane identity and planned branch correctness need separate review.
+
 ## Reading the scores
 
 The reference trajectory is reconstructed offline from future GPS and motion. It is a noisy training target. Scores measure mean Euclidean distance in vehicle coordinates over matched frame/distance pairs before camera projection, paint alignment and occlusion masking. Both methods use the same evaluation distances, including an extended geometric baseline for 50–75 m. A turn sample has over 25° of cumulative planned heading change within 30 m. Samples overlap heavily. One turn can produce dozens of samples.
