@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from drive_paths import DRIVES, PREDICTIONS
+from drive_paths import PREDICTIONS, drive_id, resolve_drive
 from replay_navigation import Camera, draw, encoder
 from replay_planned import PaintTracker
 
@@ -25,7 +25,7 @@ def panel(frame, text, detail):
 
 
 def render(drive, model, start, end):
-    folder = PREDICTIONS / drive.name
+    folder = PREDICTIONS / drive_id(drive)
     video = cv2.VideoCapture(str(drive / "video.mp4"))
     fps = video.get(cv2.CAP_PROP_FPS)
     if not video.isOpened() or fps <= 0:
@@ -115,4 +115,4 @@ if __name__ == "__main__":
     parser.add_argument("--end", type=float, default=float("inf"))
     args = parser.parse_args()
     cv2.setNumThreads(1)
-    render(DRIVES / args.drive, load_model(args.model), args.start, args.end)
+    render(resolve_drive(args.drive), load_model(args.model), args.start, args.end)

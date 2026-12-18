@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from drive_paths import PREDICTIONS, replay_drives
+from drive_paths import PREDICTIONS, drive_id, replay_drives
 from lane_alignment import align_projection, estimate_lanes
 from replay_masks import road_masks
 from trajectory import Trajectory
@@ -199,7 +199,7 @@ def export(reader, output, track, camera, masks, lanes, start, stop, fps, size):
 def replay(drive, args):
     video = drive / "video.mp4"
     track = Trajectory.load(drive)
-    folder = PREDICTIONS / drive.name
+    folder = PREDICTIONS / drive_id(drive)
     folder.mkdir(parents=True, exist_ok=True)
     geometry = {"pitch_up_deg": track.pitch_up_deg}
     if args.mount:

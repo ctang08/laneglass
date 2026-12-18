@@ -2,7 +2,11 @@
 
 import argparse
 import shutil
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "rendering"))
+from drive_paths import drive_folders, drive_id
 
 
 def main():
@@ -26,18 +30,22 @@ def main():
         print(f"No folder at {root}.")
         return
 
-    if args.drive is not None:
-        name = args.drive
-        if Path(name).name != name or not name.startswith("drive_"):
-            parser.error("Pass a drive folder name, without a path.")
-        drive = root / name
-        if drive.is_symlink() or not drive.is_dir():
-            parser.error(f"No drive folder named {name} in {root}.")
-        targets = [drive]
+    if args.drives:
+        targets = drive_folders()
     else:
         targets = sorted(
             path for path in root.glob("drive_*") if not path.is_symlink() and path.is_dir()
         )
+
+    if args.drive is not None:
+        name = args.drive
+        if Path(name).name != name or not name.startswith("drive_"):
+            parser.error("Pass a drive folder name, without a path.")
+        targets = [
+            d for d in targets if name == d.name or (args.drives and name == drive_id(d))
+        ]
+        if len(targets) != 1:
+            parser.error(f"Expected exactly one drive folder named {name} in {root}.")
 
     if not targets:
         print(f"No matching items in {root}.")

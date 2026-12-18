@@ -7,14 +7,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from drive_paths import resolve_drive
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TILES = ROOT / "maps" / "tiles"
 
 
 def first_fix(drive):
     """Only the starting position is needed to route to a chosen destination."""
-    if not drive.is_dir():
-        drive = ROOT / "captures" / "drives" / drive
+    drive = resolve_drive(drive)
     with (drive / "gps.csv").open(newline="") as stream:
         row = next(csv.DictReader(stream), None)
         if row is None:

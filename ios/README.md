@@ -133,7 +133,7 @@ the Mac camera on a trusted network.
 
 ## Reading a drive
 
-Each drive gets a folder under `captures/drives/`. Use `timestamps.csv` for the timing
+Each drive gets a timestamped folder under `captures/drives/unseen_data/`. Use `timestamps.csv` for the timing
 of `video.mp4`. GPS fixes go to `gps.csv`. The first valid motion sample
 creates `imu.csv`. GPS-only senders work without motion data.
 

@@ -17,6 +17,17 @@ import record_drive as recorder
 import route_check
 
 
+class RecordingFolders(unittest.TestCase):
+    def test_timestamp_and_same_second_collision(self):
+        with TemporaryDirectory() as temp, patch.object(recorder, "datetime") as clock:
+            clock.now.return_value.strftime.return_value = "drive_2026-01-02_12-00-00"
+            first = recorder.create_drive(temp)
+            second = recorder.create_drive(temp)
+            self.assertEqual(first.name, "drive_2026-01-02_12-00-00")
+            self.assertTrue(second.name.startswith(first.name + "_"))
+            self.assertTrue(first.is_dir() and second.is_dir())
+
+
 def packet(sequence):
     return (
         json.dumps(

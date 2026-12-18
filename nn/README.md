@@ -12,7 +12,7 @@ Neural mode also estimates camera pitch from the last 1.5 seconds of gravity rea
 
 ## Train and compare
 
-Follow the [project setup](../README.md#set-up-on-macos) and provide the YOLOP weights. Record at least three separate drives with phone video, GPS, motion and a plan. Replace `TRAIN_DRIVE`, `VALIDATION_DRIVE` and `TEST_DRIVE` below with different folder names from `captures/drives/`. Use distinct intersections for independent evaluation.
+Follow the [project setup](../README.md#set-up-on-macos) and provide the YOLOP weights. Record at least three separate drives with phone video, GPS, motion and a plan. Replace `TRAIN_DRIVE`, `VALIDATION_DRIVE` and `TEST_DRIVE` below with different drive folder names from either `captures/drives/unseen_data/` or `captures/drives/trained/`. Use distinct intersections for independent evaluation.
 
 Feature extraction reads every twelfth frame of `video.mp4` and caches features in `captures/predictions/`. Training uses `routes.csv` when present. Older drives can use `route.json` or `captures/predictions/<drive>/planned_route.geojson`. When a legacy Valhalla plan lacks junctions, training rebuilds them from [local tiles](../README.md#build-routing-tiles) only if the route matches every saved vertex.
 
@@ -25,6 +25,8 @@ Feature extraction reads every twelfth frame of `video.mp4` and caches features 
   --test TEST_DRIVE
 .venv/bin/python -m nn.replay_neural TEST_DRIVE
 ```
+
+After saving the checkpoint and scores, the trainer moves local `--train` inputs from `unseen_data/` to `trained/`. Validation and test inputs stay in place. The group records training history, while the checkpoint identifies the specific drives used for that model. Renamed drives keep their original IDs for checkpoint metadata and caches.
 
 Training selects the epoch with the lowest validation position error at 5–45 m. The checkpoint and scores go to `captures/predictions/ribbon_net/model.pt` and `model.json`. Each comparison goes to `captures/predictions/<drive>/neural_comparison.mp4`. In these videos the right side includes the longer horizon, gravity-based pitch adjustment and vehicle mask as well as the network. Comparisons show every other video frame at normal playback speed and process every sensor reading. The offline detector samples the current frame every 12 frames, while the USB preview uses the latest completed asynchronous detection.
 

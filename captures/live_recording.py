@@ -7,9 +7,8 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from queue import Full, Queue
-from uuid import uuid4
 
-from record_drive import DRIVES, sensor_writer, timestamp, video_writer
+from record_drive import DRIVES, create_drive, sensor_writer, video_writer
 
 
 @contextmanager
@@ -67,8 +66,7 @@ def _save(events, render, latest, output):
                 continue
             if folder is None:
                 # Capture even while waiting for GPS, a destination or a reliable course.
-                folder = output / f"drive_{timestamp()}_{uuid4().hex[:8]}"
-                folder.mkdir(parents=True)
+                folder = create_drive(output)
                 print(f"Recording to {folder.resolve()}", flush=True)
                 start = preroll[0][0] if preroll else now
                 epoch = time.time_ns() - (time.monotonic_ns() - start)

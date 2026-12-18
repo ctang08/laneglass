@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from drive_paths import DRIVES, PREDICTIONS
+from drive_paths import PREDICTIONS, drive_id, replay_drives
 from yolop import create_session, prepare_frame, segmentation_mask, weights_path
 
 STRIDE = 12
@@ -50,7 +50,7 @@ def extract(session, frame):
 def cache_path(drive):
     video = drive / "video.mp4"
     key = f"vision-v1-{video.stat().st_mtime_ns}-{weights_path().stat().st_mtime_ns}-{STRIDE}"
-    return PREDICTIONS / drive.name / (key + ".npz")
+    return PREDICTIONS / drive_id(drive) / (key + ".npz")
 
 
 def cache(drive, session):
@@ -89,6 +89,5 @@ def cache(drive, session):
 if __name__ == "__main__":
     cv2.setNumThreads(1)
     model = detector()
-    for folder in sorted(DRIVES.glob("drive_*")):
-        if (folder / "imu.csv").exists():
-            cache(folder, model)
+    for folder in replay_drives(all_drives=True):
+        cache(folder, model)

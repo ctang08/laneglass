@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from drive_paths import replay_drives
+from drive_paths import drive_id, mark_trained, replay_drives, resolve_drive
 from replay_navigation import Camera, draw
 from trajectory import Trajectory, attitude, fuse, speed_delay, validate_time
 
@@ -26,6 +26,42 @@ def turning_drive(sign):
 
 
 class DriveSelectionTests(unittest.TestCase):
+    def test_grouped_and_legacy_drives_use_the_same_timeline(self):
+        with TemporaryDirectory() as temp, patch("drive_paths.DRIVES", Path(temp)):
+            root = Path(temp)
+            first = root / "unseen_data" / "drive_2026-01-01_12-00-00_test"
+            middle = root / "drive_20260102_090000_000000_abcd1234"
+            latest = root / "trained" / "drive_2026-01-03_09-00-00"
+            for folder in (first, middle, latest):
+                folder.mkdir(parents=True)
+                (folder / "imu.csv").touch()
+            (root / "drive_ids.csv").write_text(f"folder,original_id\n{first.name},drive_old\n")
+            self.assertEqual(replay_drives(all_drives=True), [first, middle, latest])
+            self.assertEqual(replay_drives(), [latest])
+            self.assertEqual(resolve_drive("drive_old"), first)
+            self.assertEqual(drive_id(first), "drive_old")
+            self.assertEqual(resolve_drive(first.name), first)
+            self.assertEqual(resolve_drive(first.relative_to(root)), first)
+            self.assertEqual(resolve_drive(middle.name), middle)
+
+    def test_only_training_inputs_move_and_never_overwrite(self):
+        with TemporaryDirectory() as temp, patch("drive_paths.DRIVES", Path(temp)):
+            root = Path(temp)
+            train = root / "not_trained" / "drive_1"
+            held_out = root / "not_trained" / "drive_2"
+            external = root / "custom" / "drive_3"
+            for folder in (train, held_out, external):
+                folder.mkdir(parents=True)
+            mark_trained([train, external])
+            self.assertEqual(resolve_drive(train.name), root / "trained" / train.name)
+            self.assertTrue(held_out.is_dir())
+            self.assertTrue(external.is_dir())
+            train.mkdir()
+            with self.assertRaises(FileExistsError):
+                mark_trained([train])
+            with self.assertRaises(ValueError):
+                resolve_drive(train.name)
+
     def test_automatic_selection_requires_phone_motion(self):
         with TemporaryDirectory() as temp, patch("drive_paths.DRIVES", Path(temp)):
             self.assertEqual(replay_drives(), [])

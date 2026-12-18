@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from drive_paths import DRIVES, PREDICTIONS
+from drive_paths import PREDICTIONS, drive_id, mark_trained, resolve_drive
 from osm_route import DEFAULT_TILES, plan
 from planned_route import PlannedRoute
 from replay_planned import frames, recorded_routes
@@ -28,7 +28,7 @@ from .ribbon_vision import STRIDE, cache_path
 
 
 def load_plan(drive, filename):
-    folder = PREDICTIONS / drive.name
+    folder = PREDICTIONS / drive_id(drive)
     path = drive / filename
     if not path.exists() and filename == "route.json" and not (drive / "routes.csv").exists():
         path = folder / "planned_route.geojson"
@@ -208,35 +208,38 @@ def main():
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--output", type=Path, default=DEFAULT_MODEL)
     args = parser.parse_args()
-    names = args.train + [args.validation, args.test]
-    if len(set((DRIVES / n).resolve() for n in names)) != len(names) or args.epochs < 1:
+    drives = [resolve_drive(n) for n in [*args.train, args.validation, args.test]]
+    if len({d.resolve() for d in drives}) != len(drives) or args.epochs < 1:
         parser.error("Use disjoint drives and at least one epoch")
+    *train_drives, validation_drive, test_drive = drives
     torch.manual_seed(42)
     torch.set_num_threads(3)
-    training = [dataset(DRIVES / n)[0] for n in args.train]
+    training = [dataset(d)[0] for d in train_drives]
     train_data = tuple(torch.cat(batch) for batch in zip(*training))
-    validation = dataset(DRIVES / args.validation)
+    validation = dataset(validation_drive)
     model, epoch = train(train_data, validation, args.epochs)
+    train_ids = [drive_id(d) for d in train_drives]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "model": model.state_dict(),
             "version": 1,
             "epoch": epoch,
-            "train": args.train,
-            "validation": args.validation,
+            "train": train_ids,
+            "validation": drive_id(validation_drive),
         },
         args.output,
     )
     stats = {
         "epoch": epoch,
-        "train_drives": args.train,
+        "train_drives": train_ids,
         "train_samples": len(train_data[0]),
         "parameters": sum(p.numel() for p in model.parameters()),
-        "validation": {"drive": args.validation, **evaluate(model, validation)},
-        "test": {"drive": args.test, **evaluate(model, dataset(DRIVES / args.test))},
+        "validation": {"drive": drive_id(validation_drive), **evaluate(model, validation)},
+        "test": {"drive": drive_id(test_drive), **evaluate(model, dataset(test_drive))},
     }
     args.output.with_suffix(".json").write_text(json.dumps(stats, indent=2) + "\n")
+    mark_trained(train_drives)
     print(json.dumps(stats, indent=2))
 
 

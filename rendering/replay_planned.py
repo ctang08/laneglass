@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from drive_paths import PREDICTIONS, replay_drives
+from drive_paths import PREDICTIONS, drive_id, replay_drives
 from lane_alignment import lane_center
 from planned_route import Navigator, PlannedRoute
 from replay_masks import road_masks
@@ -145,7 +145,7 @@ def label(image, status):
 
 
 def replay(drive, args):
-    folder = PREDICTIONS / drive.name
+    folder = PREDICTIONS / drive_id(drive)
     folder.mkdir(parents=True, exist_ok=True)
     if not args.route and (drive / "routes.csv").exists():
         plans = recorded_routes(drive, lambda root, name: PlannedRoute.load(root / name))

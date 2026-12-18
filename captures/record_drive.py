@@ -31,10 +31,24 @@ from uuid import UUID, uuid4
 import cv2
 import numpy as np
 
-from collect_frames import RESERVE_BYTES, timestamp
+from collect_frames import RESERVE_BYTES
 from route_check import check_during_drive, report_sample, route_replies
 
-DRIVES = Path(__file__).resolve().parent / "drives"
+DRIVES = Path(__file__).resolve().parent / "drives" / "unseen_data"
+
+
+def create_drive(output):
+    """Use the local start time and reserve a fresh directory for every recording."""
+    base = datetime.now().strftime("drive_%Y-%m-%d_%H-%M-%S")
+    folder = Path(output) / base
+    try:
+        if folder.parent.resolve() == DRIVES and (DRIVES.parent / "trained" / base).exists():
+            raise FileExistsError(base)
+        folder.mkdir(parents=True)
+    except FileExistsError:
+        folder = Path(output) / f"{base}_{uuid4().hex[:8]}"
+        folder.mkdir(parents=True)
+    return folder
 
 
 def coordinate(raw, direction, hemispheres, limit):
@@ -694,8 +708,7 @@ def record_drive(
         else:
             first = wait_for_fix(packets, usb) if usb else b""
             start, epoch = time.monotonic_ns(), time.time_ns()
-        folder = Path(output) / f"drive_{timestamp()}_{uuid4().hex[:8]}"
-        folder.mkdir(parents=True)
+        folder = create_drive(output)
         for name, data in metadata.items():
             (folder / name).write_bytes(data)
         print(f"Saving to {folder.resolve()}. Press Ctrl+C to stop.", flush=True)

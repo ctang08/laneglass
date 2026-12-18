@@ -40,6 +40,10 @@ The repository excludes recordings, model weights and map data. Keep private fil
 | `captures/predictions/` | Rendered video, masks, cached features, reports and checkpoints |
 | `maps/` | OpenStreetMap downloads and local routing tiles |
 
+New recordings start in `captures/drives/unseen_data/` with a local timestamp such as `drive_2026-01-02_15-04-05`. A successful RibbonNet training run moves the drives supplied to `--train` into `captures/drives/trained/`. This records past training use across runs. Validation, testing, feature extraction and replay leave the folders in place. A drive in `unseen_data` may already have been evaluated.
+
+Use the drive folder name alone for replay and routing. Both groups and legacy flat recordings are searched in timestamp order. For renamed drives, keep the local `captures/drives/drive_ids.csv` with the recordings. It maps readable names to the original IDs used by checkpoints and prediction folders.
+
 Derived files can contain locations or camera images. If you choose a custom output path, check it with `git check-ignore -v PATH` before staging changes.
 
 ## Build routing tiles
@@ -77,7 +81,7 @@ Tap **Plan a route**, search for a place, select it and tap **Use this route**. 
 .venv/bin/python rendering/live_navigation.py --record
 ```
 
-This single command uses the existing USB connection. Close any previous preview or recorder first. Recording starts at the first landscape frame, even while waiting for GPS or a route. Look for **REC** in the window and the new `captures/drives/drive_*/` path in Terminal. Keep the phone in landscape. Rotating to portrait during recording ends the drive to preserve fixed video dimensions. Wait for the encoders to close before opening the files.
+This single command uses the existing USB connection. Close any previous preview or recorder first. Recording starts at the first landscape frame, even while waiting for GPS or a route. Look for **REC** in the window and the new `captures/drives/unseen_data/drive_*/` path in Terminal. Keep the phone in landscape. Rotating to portrait during recording ends the drive to preserve fixed video dimensions. Wait for the encoders to close before opening the files.
 
 - `video.mp4` contains the camera footage without overlays. `preview.mp4` contains the corresponding ribbon and status display. Both share the same frame indices and nominal 30 fps. The window can skip frames independently.
 - `timestamps.csv`, `gps.csv` and `imu.csv` use the recorder's existing clock and column formats. The IMU file starts with the first motion sample. Use the timestamps for actual frame intervals.
