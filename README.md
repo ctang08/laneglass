@@ -205,7 +205,7 @@ The base pitch comes from median phone gravity. The renderer applies bounded pit
 
 ## Tests
 
-The tests use synthetic inputs and temporary directories. Install `nn/requirements.txt` to include the PyTorch tests.
+Install `nn/requirements.txt` to include the PyTorch tests. The suites use synthetic inputs and temporary directories, apart from one [optional check against local recordings](nn/README.md#prepare-and-review-training-targets).
 
 ```sh
 .venv/bin/python -m unittest discover -s captures

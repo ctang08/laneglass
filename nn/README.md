@@ -35,3 +35,21 @@ Training selects the epoch with the lowest validation position error at 5–45 m
 The reference trajectory is reconstructed offline from future GPS and motion. It is a noisy training target. Scores measure mean Euclidean distance in vehicle coordinates over matched frame/distance pairs before camera projection, paint alignment and occlusion masking. Both methods use the same evaluation distances, including an extended geometric baseline for 50–75 m. A turn sample has over 25° of cumulative planned heading change within 30 m. Samples overlap heavily. One turn can produce dozens of samples.
 
 For new training and evaluation runs, a route change or loss of match ends the usable future path. A conservative buffer excludes the preceding two seconds or 15 m of travel, whichever covers more distance. This reduces the chance of using a missed turn as the requested turn. It can also exclude valid targets on wide roads. Keep the original recordings and review branch choices separately.
+
+## Prepare and review training targets
+
+Run `.venv/bin/python -m nn.prepare_drive DRIVE_NAME` before fitting. The latest recording is the default. Inspect `captures/predictions/<drive_id>/coverage.json` and `samples.npz`. Rerun after changing a review. The trainer rebuilds labels with the same [sample builder](prepare_drive.py) and reuses the cached camera features. It checks both replay and the synchronized live match when available. A wide or missing live match vetoes a replay match, even between sampled frames.
+
+- `driven_xy` and `driven_valid` describe offline GPS and IMU estimates at 5 m steps through 75 m. On long recordings the gyro reference follows a slow estimate from nearby GPS displacements. The plan never enters that estimate.
+- `route_target_valid` selects which driven points can supervise the active plan. `review_excluded` identifies the points removed by review after automatic screening. Both are label masks. The route graph, raw observations and driven trace stay separate.
+- For a late match failure, add one JSON object per line in `captures/labels/<drive_id>/events.jsonl`. Use the original drive ID, the recorded revision and inclusive raw frame indices. The following example is illustrative.
+
+```json
+{"drive":"drive_example","revision":3,"start_frame":300,"end_frame":460,"intended_exit":"right","actual_exit":"left","exclude_from_frame":384}
+```
+
+The example suppresses route labels from frame 384 through 460. Earlier views on that revision keep only targets short of the distance reached at frame 384, even if the view predates frame 300. Omit `exclude_from_frame` for an observation with no masking effect. The entire event must fall within one revision. Split reviews at revision changes. Keep uncertain exits, occlusions and candidate polygons unscored.
+
+Only independently verified occupied lanes go in `lanes.csv` beside the event log. The columns are `start_frame,end_frame,lane,count`, with one-based lanes from the left. Keep provisional rows in `lane_candidates.csv`. The trainer does not use these as route targets. Use reviewed drives for development and keep repeat visits together when choosing validation and test locations.
+
+Run `.venv/bin/python -m unittest nn.test_route_targets` to check label handling. An optional regression test compares two specific development recordings with their prepared samples. It reads the drive names from the `missed_exit` and `fork` keys in the local file `captures/labels/route_regression.json`. Without these fixtures the synthetic tests still run.

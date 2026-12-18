@@ -40,15 +40,17 @@ class MotionNavigator(Navigator):
         mean = sum(v for _, v in self.tilt) / len(self.tilt)
         return math.degrees(math.asin(max(-1.0, min(1.0, mean / 9.80665))))
 
-    def window(self, t):
+    def window(self, t, *, with_valid=False):
         result = np.zeros((HISTORY, 3), np.float32)
+        valid = np.zeros(HISTORY, dtype=bool)
         if self.history:
             samples = np.asarray(self.history)
             times = t - np.arange(HISTORY - 1, -1, -1) * 0.05
             idx = np.searchsorted(samples[:, 0], times, side="right") - 1
             valid = (idx >= 0) & (times - samples[idx, 0] < 0.1)
             result[valid] = samples[idx[valid], 1:]
-        return np.clip(result, -2.0, 2.0)
+        window = np.clip(result, -2.0, 2.0)
+        return (window, valid) if with_valid else window
 
     def ahead(self, t):
         return super().ahead(t, HORIZON + 0.25)

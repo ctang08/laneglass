@@ -99,6 +99,33 @@ def attitude(t, ti, gravity, distance):
     )
 
 
+def heading_bias(mid, offset, length, good):
+    """Estimate slow gyro drift from GPS displacement alone, offline.
+
+    Work relative to the circular mean so wrapping at north is harmless.
+    Retain the single offset on short clips. On long drives, interpolate
+    between well-supported estimates, including across stops.
+    """
+    weights = np.minimum(length[good], 12)
+    mean = np.angle(np.sum(weights * np.exp(1j * offset[good])))
+    error = np.angle(np.exp(1j * (offset[good] - mean)))
+    times = mid[good]
+    knots, corrections = [], []
+    if times[-1] - times[0] > 120:
+        # Reject reversing and large position jumps. A minute on either
+        # side smooths fix noise while retaining slow changes in bias.
+        usable = np.abs(error) < np.radians(30)
+        for centre in np.arange(times[0], times[-1] + 15, 15):
+            lo, hi = np.searchsorted(times, [centre - 60, centre + 60])
+            w = weights[lo:hi] * usable[lo:hi] * (1 - abs(times[lo:hi] - centre) / 60)
+            if w.sum() >= 40:
+                knots.append(centre)
+                corrections.append(np.average(error[lo:hi], weights=w))
+    if len(knots) < 2:
+        return np.full_like(mid, mean)
+    return mean + np.interp(mid, knots, corrections)
+
+
 def fuse(t, yaw, tg, gps, speed, accuracy, delay=0.0):
     """Use displacement to orient relative gyro angles, even across a stop."""
     step = np.diff(gps, axis=0)
@@ -109,8 +136,8 @@ def fuse(t, yaw, tg, gps, speed, accuracy, delay=0.0):
     good = (length > 2) & (np.abs(np.diff(tg)) < 2) & (accuracy[1:] < 15)
     if not np.any(good):
         raise ValueError("Insufficient GPS displacement to establish travel direction")
-    bias = np.angle(np.sum(np.minimum(length[good], 12) * np.exp(1j * offset[good])))
-    heading = yaw + bias
+    bias = heading_bias(mid, offset, length, good)
+    heading = yaw + np.interp(t, mid, bias)
 
     # Reversing and motion below walking pace cannot be resolved reliably from
     # one GPS fix. Ignore drift at rest, and keep backward motion out of previews.

@@ -77,6 +77,19 @@ class DriveSelectionTests(unittest.TestCase):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_long_drive_corrects_gyro_drift_across_angle_wrap(self):
+        # A northbound car, with a slowly drifting gyro reference crossing pi.
+        t = np.arange(0, 900, 0.05)
+        tg = np.arange(900.0)
+        yaw = np.pi + np.radians(np.linspace(-8, 8, len(t)))
+        gps = np.column_stack((tg * 0, tg * 20))
+        track = Trajectory(
+            t, *fuse(t, yaw, tg, gps, tg * 0 + 20, tg * 0 + 2), 0
+        )
+        for i in [0, len(t) // 2, len(t) - 100]:
+            self.assertLess(abs(track.ahead(i)[1][120]), 0.3)
+        self.assertTrue(track.valid.all())
+
     def test_both_turns_visible_while_stopped(self):
         for sign in (-1, 1):
             drive = turning_drive(sign)

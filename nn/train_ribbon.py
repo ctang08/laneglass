@@ -9,101 +9,34 @@ import torch
 from torch.nn import functional as F
 
 from drive_paths import PREDICTIONS, drive_id, mark_trained, resolve_drive
-from osm_route import DEFAULT_TILES, plan
-from planned_route import PlannedRoute
-from replay_planned import frames, recorded_routes
 
-from .ribbon_net import (
-    DISTANCES,
-    HORIZON,
-    MotionNavigator,
-    RibbonNet,
-    apply_delta,
-    corrected,
-    graph,
-    sample,
-)
+from .prepare_drive import build_samples
+from .ribbon_net import DISTANCES, RibbonNet, apply_delta, corrected, sample
 from .ribbon_predict import DEFAULT_MODEL
 from .ribbon_vision import STRIDE, cache_path
 
-
-def load_plan(drive, filename):
-    folder = PREDICTIONS / drive_id(drive)
-    path = drive / filename
-    if not path.exists() and filename == "route.json" and not (drive / "routes.csv").exists():
-        path = folder / "planned_route.geojson"
-    feature = json.loads(path.read_text())
-    props = feature.get("properties", {})
-    # Legacy captures have only a polyline. Use routing metadata only when
-    # the regenerated plan exactly matches every vertex, never the GPS trace.
-    if "junctions" not in props and props.get("source") == "Valhalla auto":
-        xy = feature["geometry"]["coordinates"]
-        stops = [(p["lat"], p["lon"]) for p in props.get("stops", [])]
-        if not stops:
-            stops = [xy[0][::-1], xy[-1][::-1]]
-        new = plan(DEFAULT_TILES, stops)
-        if new["geometry"]["coordinates"] == xy:
-            props["junctions"] = new["properties"]["junctions"]
-        else:
-            print(f"Using path edges only for {drive.name}. Local routing differs.")
-    return PlannedRoute.from_geojson(feature)
+# Keep the replay and diagnostic imports used by existing scripts.
+from .route_targets import load_plan, timeline, trusted_distances
 
 
-def timeline(drive):
-    if (drive / "routes.csv").exists():
-        routes = recorded_routes(drive, load_plan)
-    else:
-        routes = {0: load_plan(drive, "route.json")}
-    nav = MotionNavigator()
-    for i, t in frames(drive, nav):
-        if i in routes:
-            nav.set_route(routes[i])
-        yield i, t, nav
-
-
-def trusted_distances(truth, indices, boundaries):
-    """Mask future targets across a lost match or change of active plan.
-
-    GPS is sampled around once a second. The car may already be taking
-    another branch before the matcher notices. Back up two seconds or
-    15 metres, whichever covers more distance. Only used for labels.
-    """
-    if not boundaries:
-        return np.ones((len(indices), len(DISTANCES)), dtype=bool)
-    before = np.interp(truth.time[boundaries] - 2.0, truth.time, truth.distance)
-    cutoff = np.minimum(before, truth.distance[boundaries] - 15.0)
-    next_change = np.searchsorted(boundaries, indices, side="right")
-    remaining = np.r_[cutoff, np.inf][next_change] - truth.distance[indices]
-    return DISTANCES <= remaining[:, None]
-
-
-def examples(drive):
-    """Construct route/IMU examples and label masks without decoding video."""
-    from trajectory import Trajectory
-
-    truth = Trajectory.load(drive)
-    rows, boundaries = [], []
-    active = None
-    for i, t, nav in timeline(drive):
-        route = nav.route if nav.status(t) == "matched" else None
-        if active is not None and active is not route:
-            boundaries.append(i)
-        active = route
-        if i % STRIDE or active is None:
-            continue
-        path = nav.ahead(t)
-        label = truth.ahead(i, HORIZON + 1)
-        if path is None or label is None:
-            continue
-        valid = DISTANCES <= min(path[0][-1], label[0][-1])
-        if not valid.any():
-            continue
-        nodes, arms, _ = graph(nav.route, nav.progress, nav.heading, path)
-        rows.append((i, nodes, arms, nav.window(t), sample(label), valid, nav.speed, path))
-    trusted = trusted_distances(truth, [r[0] for r in rows], boundaries)
-    for row, mask in zip(rows, trusted):
-        i, nodes, arms, motion, target, valid, speed, path = row
-        yield i, nodes, arms, motion, target, valid, speed, path, valid & mask
+def examples(drive, *, image_count=None):
+    """Use the preparation masks and graph inputs without decoding legacy video."""
+    data, paths, report = build_samples(drive, perception=False)
+    if image_count is not None and report["samples"] != image_count:
+        raise ValueError("Vision cache and timestamps disagree")
+    valid = data["driven_valid"] & (data["nodes"][:, :, 7] > 0)
+    for k in np.flatnonzero(valid.any(axis=1)):
+        yield (
+            data["frame"][k],
+            data["nodes"][k],
+            data["arms"][k],
+            data["motion"][k],
+            data["driven_xy"][k],
+            valid[k],
+            data["speed"][k],
+            paths[k],
+            data["route_target_valid"][k],
+        )
 
 
 def dataset(drive):
@@ -111,7 +44,9 @@ def dataset(drive):
         images = cached["images"]
     rows, paths = [], []
     excluded = 0
-    for i, nodes, arms, motion, target, valid, speed, path, usable in examples(drive):
+    for i, nodes, arms, motion, target, valid, speed, path, usable in examples(
+        drive, image_count=len(images)
+    ):
         excluded += int((valid & ~usable).sum())
         if not usable.any():
             continue
@@ -119,7 +54,7 @@ def dataset(drive):
         paths.append(path)
     if excluded:
         print(
-            f"{drive.name}: excluded {excluded} distance targets near route changes or lost matches."
+            f"{drive.name}: excluded {excluded} distance targets at route boundaries or by review."
         )
     if not rows:
         raise ValueError(f"No matched samples in {drive}")
