@@ -113,7 +113,7 @@ def bird_view(frame, camera, ground, intrinsics_px=None):
     return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
 
 
-def comparison(frame, bev, ground, label, baseline=None, title="Kalman"):
+def comparison(frame, bev, ground, label, baseline=None, title="Kalman", baseline_title="Original"):
     """Keep guides on the review copy only. Distances are from the camera."""
     h = 405
     left = round(h * frame.shape[1] / frame.shape[0])
@@ -131,7 +131,7 @@ def comparison(frame, bev, ground, label, baseline=None, title="Kalman"):
     panel[y : y + h, 18 : 18 + left] = cv2.resize(frame, (left, h), interpolation=cv2.INTER_AREA)
     views = [(x, bev, f"IPM   {ground.width_m} x {ground.forward_m} m")]
     if baseline is not None:
-        views = [(x, baseline, "Original"), (x + gap, bev, title)]
+        views = [(x, baseline, baseline_title), (x + gap, bev, title)]
     for x, view, heading in views:
         text(heading, (x, 32), accent)
         image = cv2.resize(view, (right, h), interpolation=cv2.INTER_AREA)

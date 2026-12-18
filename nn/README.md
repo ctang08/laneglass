@@ -106,6 +106,19 @@ The range summaries also show signed forward error (`signed_forward_m`), vehicle
 
 This measures repeatability within a recording. Nearby frames share sensor estimates and the offline tilt filter uses future data. Optical flow errors, shadows, raised objects and changing grades can all affect the score. For a crosswalk, compare the change in projected stripe length across the approach with the frame-to-frame changes. A projected stripe can shrink as the car approaches even when consecutive frames look steadier. Use independently measured ground marks to check absolute scale and lateral placement.
 
+### Compare Lift-Splat-Shoot with calibrated IPM
+
+For offline experiments, install the extra packages with `.venv/bin/python -m pip install -r nn/requirements-lss.txt`. Save the [authors’ LSS vehicle checkpoint](https://github.com/nv-tlabs/lift-splat-shoot#pre-trained-model) locally as `captures/predictions/lss_comparison/nv-lss.pt` (SHA-256 `4543030a339face9facb5651eb8f29add3407f8c7108f9eb21b0f8bceec921a0`). Run calibration first. Choose frames from that drive.
+
+```sh
+.venv/bin/python -m nn.compare_lss DRIVE_NAME \
+  --checkpoint captures/predictions/lss_comparison/nv-lss.pt --frames 0 12
+```
+
+The [comparison](compare_lss.py) writes JPEG panels and NumPy arrays under `captures/predictions/lss_comparison/<drive_id>/`. Both sides use the same image crop, lens, Kalman pose, frozen camera features and frozen vehicle decoder. IPM samples features at ground intersections. The [LSS adapter](lift_splat.py) partitions each 64-channel feature across 41 optical depths from 4 to 44 m, then sums contributions by voxel. Each decoder output is cropped to 20 m across and 25 m ahead at 0.5 m per cell. The head was trained with LSS and several cameras. The IPM input changes the feature distribution. Use these vehicle maps for inspection only.
+
+To check pavement repeatability, supply `--marks PATH.csv` with or without `--frames`. Each row identifies **one static point** under the header `start,end,u0,v0,u1,v1`. Use zero-based frame numbers and original video pixel coordinates. The output `marks.csv` compares the calibrated plane intersection with the mean of the bilinearly sampled depth distribution, using the same ego motion as the IPM validator. The summary includes marks visible to both methods with reliable motion, even if a prediction falls outside the display grid. Check `both_in_grid` separately. The depth spread is a diagnostic. The [LSS training objective](https://arxiv.org/abs/2008.05711) allows one feature to influence several cells, so these weights need not predict metric ground depth. A road comparison needs independent pavement or corridor targets and an equally trained head for each method. This experiment leaves navigation, training and trajectory selection unchanged.
+
 ### Compare routes on the same BEV
 
 After exporting frames, run `.venv/bin/python -m nn.compare_ipm` to build `captures/predictions/ipm_routes/index.html`. Pass a drive name to generate a separate gallery for that drive. The original IPM files stay unchanged. Each comparison shows the raw BEV, the planned route in blue and the estimated driven path in orange. The plan is also saved as a full-resolution PNG with the original camera coverage mask.
