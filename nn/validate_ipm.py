@@ -87,13 +87,18 @@ def score_pair(matches, first, second, shape, travel, yaw, rotation, grid=Ground
     ]:
         if mask.sum() < 5:
             continue
-        stats = dict(tracks=int(mask.sum()))
+        stats = dict(
+            tracks=int(mask.sum()),
+            shift_px=float(np.median(np.linalg.norm(b[mask] - a[mask], axis=1))),
+        )
         for k, model in enumerate(("original", "kalman")):
             lateral, longitudinal = np.median(abs(delta[k, mask]), axis=0)
             stats[model] = dict(
                 drift_m=float(np.median(distance[k, mask])),
                 lateral_m=float(lateral),
                 forward_m=float(longitudinal),
+                # Positive when the point came closer by less than expected.
+                signed_forward_m=float(np.median(delta[k, mask, 1])),
             )
         result[name] = stats
     return result
@@ -139,7 +144,8 @@ def validate(drive, limit):
 
 
 def report(label, rows, band="all"):
-    scores = [r["scores"][band] for r in rows if band in r["scores"]]
+    selected = [r for r in rows if band in r["scores"]]
+    scores = [r["scores"][band] for r in selected]
     print(f"{label}   {len(scores)}/{len(rows)} pairs", end="")
     if scores:
         values = np.array([[s[k]["drift_m"] for k in ("original", "kalman")] for s in scores])
@@ -153,6 +159,18 @@ def report(label, rows, band="all"):
             f"   lateral {lateral[0]:.3f} → {lateral[1]:.3f} m",
             end="",
         )
+        if band in ("near", "middle", "far"):
+            bias = np.median(
+                [[s[k]["signed_forward_m"] for k in ("original", "kalman")] for s in scores],
+                axis=0,
+            )
+            travel = np.median([r["travel_m"] for r in selected])
+            shift = np.median([s["shift_px"] for s in scores])
+            print(
+                f"\n   signed forward {bias[0]:+.3f} → {bias[1]:+.3f} m"
+                f"   travel {travel:.3f} m   track shift {shift:.1f} px",
+                end="",
+            )
     print(flush=True)
 
 

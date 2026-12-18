@@ -102,7 +102,9 @@ For each tracked pavement point, project both observations onto the ground. Use 
 
 The output reports the median of per-pair medians. Per-drive JSON in `captures/predictions/ipm_validation/` includes total, absolute lateral and absolute forward drift in metres. Compare `raw` with `all` to see how much track selection matters. The latter excludes the bottom fifth of either image and requires downward motion over 0.004 and total motion over 0.008 in normalized image coordinates after gyro compensation. These experimental cuts reduce matches on the hood and ambiguous paint but can also discard valid features.
 
-This measures repeatability within a recording. Nearby frames share sensor estimates and the offline tilt filter uses future data. Optical flow errors, shadows, raised objects and changing grades can all affect the score. Use independently measured ground marks to check absolute scale and lateral placement.
+The range summaries also show signed forward error (`signed_forward_m`), vehicle travel and observed pixel displacement (`shift_px`, before gyro compensation). Positive error means the point ended up farther ahead than expected after accounting for motion. If that error approaches the distance travelled and nearby features barely move in the image, inspect the matches. A tracker can slide along a continuous stripe or follow the edge of a headlight beam. The bottom crop can discard the true endpoint of a fast-moving feature while admitting a slower false match. Check distinct dash ends in both frames before adjusting the mount.
+
+This measures repeatability within a recording. Nearby frames share sensor estimates and the offline tilt filter uses future data. Optical flow errors, shadows, raised objects and changing grades can all affect the score. For a crosswalk, compare the change in projected stripe length across the approach with the frame-to-frame changes. A projected stripe can shrink as the car approaches even when consecutive frames look steadier. Use independently measured ground marks to check absolute scale and lateral placement.
 
 ### Compare routes on the same BEV
 

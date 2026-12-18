@@ -60,8 +60,15 @@ class ValidationTests(unittest.TestCase):
 
         stats = score(a, b, road)
         self.assertEqual(stats["near"]["tracks"], 5)
+        self.assertAlmostEqual(stats["near"]["shift_px"], np.hypot(20, 30))
         self.assertAlmostEqual(stats["all"]["original"]["drift_m"], 0.4)
+        self.assertAlmostEqual(stats["all"]["original"]["signed_forward_m"], 0.4)
         self.assertAlmostEqual(stats["all"]["kalman"]["drift_m"], 0)
+        self.assertAlmostEqual(stats["all"]["kalman"]["signed_forward_m"], 0)
+        # A match at 6 m instead of 8 m implies too much approach.
+        overshoot = score(a, b + [0, 50], road)["near"]["kalman"]
+        self.assertAlmostEqual(overshoot["forward_m"], 2)
+        self.assertAlmostEqual(overshoot["signed_forward_m"], -2)
         self.assertEqual(set(score(a, a, road)), {"raw"})
         self.assertEqual(score(a, b, ~road), {})
         # The filtered camera alone places point zero beyond the forward limit.
