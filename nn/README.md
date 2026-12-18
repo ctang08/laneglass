@@ -2,6 +2,8 @@
 
 RibbonNet adjusts short segments of the planned route using the camera, vehicle motion and nearby intersections. The [live preview](../README.md#experimental-neural-preview) uses it only when you pass `--neural`.
 
+See the [architecture diagrams and related papers](architecture.md) for the current network, a proposed lane representation and the reasoning behind the loss terms.
+
 ## Inputs and predictions
 
 - A graph encoder aggregates the selected and alternative intersection arms and passes messages between adjacent five-metre segments. Valhalla supplies the maneuver type, side and chosen exit. A keep or merge label is a map instruction. The network has no lane-level merge or gap supervision.
