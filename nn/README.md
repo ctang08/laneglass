@@ -53,3 +53,47 @@ The example suppresses route labels from frame 384 through 460. Earlier views on
 Only independently verified occupied lanes go in `lanes.csv` beside the event log. The columns are `start_frame,end_frame,lane,count`, with one-based lanes from the left. Keep provisional rows in `lane_candidates.csv`. The trainer does not use these as route targets. Use reviewed drives for development and keep repeat visits together when choosing validation and test locations.
 
 Run `.venv/bin/python -m unittest nn.test_route_targets` to check label handling. An optional regression test compares two specific development recordings with their prepared samples. It reads the drive names from the `missed_exit` and `fork` keys in the local file `captures/labels/route_regression.json`. Without these fixtures the synthetic tests still run.
+
+## Experimental bird’s-eye views
+
+[IPMEncoder](ipm.py) uses inverse perspective mapping (IPM) to project raw RGB frames onto a flat road. It runs separately from RibbonNet. The preview requires PyTorch and the phone recording, including `video.mp4` and `timestamps.csv`. It works without a route, GPS fixes, YOLOP weights or a checkpoint.
+
+```sh
+# Four samples from the latest phone recording
+.venv/bin/python -m nn.preview_ipm
+
+# Specific zero-based video frames from a drive
+.venv/bin/python -m nn.preview_ipm DRIVE_NAME --frames 120 240 360
+```
+
+Look in `captures/predictions/ipm/<drive_id>/` for each frame’s RGBA PNG, side-by-side JPEG and JSON settings. Repeating a frame replaces its exports. The PNG covers 10 m left and right of the camera and 25 m forward at 5 cm per pixel by default. Change the grid with `--width-m`, `--forward-m` and `--pixels-per-m`. The origin is below the lens at the bottom centre, with forward up. Alpha indicates camera coverage. It includes objects blocking the road.
+
+The preview uses the recorded mount and frame-aligned lens intrinsics when available. With the default mount it estimates pitch and roll from up to 1.5 seconds of prior phone gravity measurements. Missing lens data falls back to the mount’s horizontal field of view. Pass a [fixed mount JSON](../README.md#replay-the-driven-path) via `--mount PATH` to override the lens and pose. Scale is approximate without calibration. Hills and banking can distort the road, and vehicles and other raised objects stretch away from the camera.
+
+For a model experiment, build a lookup with `GroundGrid().sampling_grid(camera, (height, width), intrinsics_px)`. Use one lookup per pose, or reuse one for fixed geometry. `IPMEncoder.project(rgb, grid)` takes a floating-point RGB batch in `[0, 1]` with shape `B × 3 × H × W` and returns RGB plus coverage. The preview uses this deterministic step. Calling `IPMEncoder()(rgb, grid)` also runs a new, untrained CNN that returns 24 features per frame. Training and live inference still use the original encoder.
+
+### Calibrate IPM from a drive
+
+For a fixed landscape phone, record the forward video, GPS speed with speed accuracy and Core Motion. Include several straight stretches with visible pavement at over 4 m/s. Use a separate recording after moving the mount. This offline experiment uses future measurements, the existing YOLOP weights and PyTorch. It runs without a route, a checkpoint or manual labels.
+
+```sh
+.venv/bin/python -m nn.calibrate_ipm DRIVE_NAME
+.venv/bin/python -m nn.preview_ipm DRIVE_NAME --kalman --frames 120 240 360
+.venv/bin/python -m nn.compare_ipm DRIVE_NAME --kalman
+```
+
+Use `--all` in place of the drive name for calibration to fit each recording separately. The first command saves `calibration.json` with the mount and held-out checks, plus `poses.csv` with frame time, tilt, speed and sampled pair roles in `captures/predictions/ipm_calibration/<drive_id>/`. The second writes the camera, original and filtered views side by side, a filtered RGBA PNG and settings to `ipm_kalman/<drive_id>/` under the predictions directory. The optional third command writes route comparisons to `ipm_kalman_routes/`. Rerun the preview and route commands after recalibrating. Omitting `--kalman` keeps the original preview behavior.
+
+1. [Motion processing](ipm_calibration.py) aligns the phone clocks and estimates speed lag from acceleration. A Kalman filter predicts speed and accelerometer bias between GPS fixes, weighting each speed by its reported uncertainty. The integrated speed sets the distance scale. Turns, stops, stale fixes and uncertain intervals cannot update the mount.
+2. [Calibration](calibrate_ipm.py) samples up to 300 short pairs. It masks detected vehicles, tracks corners in both directions and removes gyro rotation. The point where the flow lines meet estimates the travel direction. The expansion of pavement features over the estimated distance provides height. An extended Kalman filter combines consistent observations into a pitch reference, yaw and height. Roll uses the median gravity angle. Two tilt filters follow the gyro and correct drift with gravity. They subtract slow tilt changes over ±12 m as an approximation for road grade and bank.
+3. At least five consistent pairs spanning three seconds and at least half the fit candidates are required. Fewer than ten accepted pairs gives a `limited` fit. With insufficient evidence, `tilt_only` keeps the original height and yaw and filters gravity and gyro tilt without grade correction. The thresholds and noise levels are experimental.
+
+Every fifth usable visual pair is reserved for a check. For each, the two camera estimates predict where the same road points should appear after the measured motion. The score is the median pixel error in the rotation-compensated second view, then the median across pairs. Both estimates share the same motion data. This tests consistency on selected straight intervals. It cannot establish absolute accuracy in metres, correct branch selection or performance on a new drive.
+
+The lens uses logged intrinsics in decoded pixel coordinates where available, otherwise the configured field of view (72° by default). The fit assumes a flat local road and a rigid mount. Lens errors, moving objects, banking and changing grades can bias it. The live renderer and training pipeline do not read these offline poses.
+
+### Compare routes on the same BEV
+
+After exporting frames, run `.venv/bin/python -m nn.compare_ipm` to build `captures/predictions/ipm_routes/index.html`. Pass a drive name to generate a separate gallery for that drive. The original IPM files stay unchanged. Each comparison shows the raw BEV, the planned route in blue and the estimated driven path in orange. The plan is also saved as a full-resolution PNG with the original camera coverage mask.
+
+Blue uses the geometry-only navigation path, anchored at the car and rotated using its estimated heading. Replay follows saved route changes and uses only sensor measurements available at the frame. The gallery separates legacy plans from `planned_route.geojson` and skips frames without a reliable match. Orange uses later GPS and motion data for comparison only. Differences can reflect map error, sensor drift, camera calibration or a real departure from the plan. Neither path establishes the lane centre.
