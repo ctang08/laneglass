@@ -212,3 +212,11 @@ Install `nn/requirements.txt` to include the PyTorch tests. The suites use synth
 .venv/bin/python -m unittest discover -s rendering
 .venv/bin/python -m unittest discover -s nn -t .
 ```
+
+## Committing changes
+
+1. Run `git status --short --branch`, `git diff` and `git diff --cached`. Inspect new files separately. Group one change with its tests and documentation, leaving unrelated edits out of the commit.
+2. Keep [recordings and generated files](#project-layout) local. Under `captures/`, stage only top-level Python tools and tests. Check for real drive IDs, coordinates, credentials and private notes in the diff. Use `git check-ignore -v PATH` to check where a new export is ignored.
+3. Run the relevant [tests](#tests) from the repository root. Run all three suites for changes shared across capture, rendering and training. For iOS changes, also build the CarthingGPS scheme in Xcode for an iOS simulator.
+4. Stage named files with `git add -- PATH...` or select individual changes with `git add -p -- PATH`. Review `git diff --cached --stat` and `git diff --cached`, then run `git diff --cached --check` for whitespace errors.
+5. Commit with a short imperative subject such as `git commit -m "Reject stale camera metadata during replay"`. Confirm the result with `git log -1 --oneline` and `git status --short --branch`. Pushing is a separate step.
