@@ -136,6 +136,10 @@ class TestIPM(unittest.TestCase):
             log.write_text(json.dumps(row))
             shape = (80, 100)
             self.assertEqual(next(frame_cameras(drive, [0], shape))[-1], lens)
+            row["calibration"] = dict(state="ready", mount=dict(height_m=1.62))
+            log.write_text(json.dumps(row))
+            _, _, pose, source, values = next(frame_cameras(drive, [0], shape))
+            self.assertEqual((pose.height_m, source, values), (1.62, "live_auto", lens))
             log.write_text(json.dumps({**row, "sequence": 8}))
             with self.assertRaisesRegex(ValueError, "out of sync"):
                 next(frame_cameras(drive, [0], shape))

@@ -18,6 +18,24 @@ from replay_masks import road_masks
 from trajectory import Trajectory
 
 
+def lens_parameters(camera, image_shape, intrinsics_px=None):
+    """Focal lengths and principal point in the decoded landscape image."""
+    h, w = image_shape[:2]
+    if intrinsics_px is None:
+        f = w / (2 * np.tan(np.radians(camera.horizontal_fov_deg) / 2))
+        return np.array([f, f, w / 2, h / 2])
+    k = np.asarray(intrinsics_px, dtype=float)
+    if not (
+        k.shape == (4,)
+        and np.isfinite(k).all()
+        and (k[:2] > 0).all()
+        and 0 <= k[2] < w
+        and 0 <= k[3] < h
+    ):
+        raise ValueError("Invalid intrinsics for the decoded image")
+    return k
+
+
 @dataclass
 class Camera:
     # Estimates for the landscape windshield mount. Positive yaw points the lens left.
@@ -45,18 +63,17 @@ class Camera:
             roll_deg=self.roll_deg + roll[index],
         )
 
-    def project(self, shape, right, forward):
+    def project(self, shape, right, forward, intrinsics_px=None):
         """Pinhole projection of points on the local road plane."""
-        h, w = shape[:2]
+        fx, fy, cx, cy = lens_parameters(self, shape, intrinsics_px)
         pitch, yaw, roll = np.radians([self.pitch_up_deg, self.yaw_left_deg, self.roll_deg])
-        focal = w / (2 * np.tan(np.radians(self.horizontal_fov_deg) / 2))
         x = np.cos(yaw) * right + np.sin(yaw) * forward
         z = np.cos(yaw) * forward - np.sin(yaw) * right
         y = self.height_m * np.cos(pitch) + z * np.sin(pitch)
         depth = z * np.cos(pitch) - self.height_m * np.sin(pitch)
-        scale = focal / np.maximum(depth, 0.1)
-        u = w / 2 + scale * (x * np.cos(roll) - y * np.sin(roll))
-        v = h / 2 + scale * (x * np.sin(roll) + y * np.cos(roll))
+        scale = fx / np.maximum(depth, 0.1)
+        u = cx + scale * (x * np.cos(roll) - y * np.sin(roll))
+        v = cy + (fy / fx) * scale * (x * np.sin(roll) + y * np.cos(roll))
         return np.column_stack((u, v)), depth, scale
 
 
@@ -64,13 +81,13 @@ def pixels(points):
     return np.rint(points * 16).astype(np.int32)
 
 
-def draw(frame, camera, ahead, travelled, mask, alignment=None):
+def draw(frame, camera, ahead, travelled, mask, alignment=None, *, intrinsics_px=None):
     """Render an outlined blue band with distance-anchored direction markers."""
     if ahead is None:
         return False
     s, right, forward = ahead
     h, w = frame.shape[:2]
-    xy, z, scale = camera.project(frame.shape, right, forward)
+    xy, z, scale = camera.project(frame.shape, right, forward, intrinsics_px)
     align_projection(xy, s, frame.shape, alignment)
     visible = np.flatnonzero(
         (z > 1) & (xy[:, 1] < 1.15 * h) & (xy[:, 0] > -0.08 * w) & (xy[:, 0] < 1.08 * w)

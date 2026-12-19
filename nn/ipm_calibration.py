@@ -268,21 +268,26 @@ def focus_model(state, roll):
 
 def estimate_mount(camera, motion, samples):
     """Estimate a constant pitch reference, yaw and height from straight runs."""
+    return fit_mount(camera, motion.time, motion.gravity, samples)
+
+
+def fit_mount(camera, time, gravity, samples):
+    """Fit a batch of pair observations using only the supplied timestamps and tilt."""
     if len(samples) < 5:
         return camera, []
-    raw = np.array([[*angles(s.focus, motion.gravity[i, 1]), s.height] for i, s in samples.items()])
+    raw = np.array([[*angles(s.focus, gravity[i, 1]), s.height] for i, s in samples.items()])
     # A few frames of glare or passing vehicles should not initialize the filter.
     center = np.median(raw, axis=0)
     consistent = np.all(abs(raw - center) < [np.radians(3), np.radians(3), 0.55], axis=1)
     x = np.array(
-        [np.median(motion.gravity[:, 0]), np.radians(camera.yaw_left_deg), camera.height_m]
+        [np.median(gravity[:, 0]), np.radians(camera.yaw_left_deg), camera.height_m]
     )
     cov = np.diag(np.square([np.radians(6), np.radians(15), 0.5]))
     accepted = []
     for (i, obs), good in zip(samples.items(), consistent):
         if not good:
             continue
-        pred, jac = focus_model(x, motion.gravity[i, 1])
+        pred, jac = focus_model(x, gravity[i, 1])
         residual = np.r_[obs.focus, obs.height] - pred
         # One update per pair. Tracks share GPS, gyro and road-plane errors.
         noise = np.diag(np.square([0.026, 0.026, 0.28])) * max(1, 12 / len(obs.start))
@@ -292,7 +297,7 @@ def estimate_mount(camera, motion, samples):
         accepted.append(i)
     if (
         len(accepted) < max(5, len(raw) * 0.5)
-        or motion.time[accepted[-1]] - motion.time[accepted[0]] < 3
+        or time[accepted[-1]] - time[accepted[0]] < 3
     ):
         return camera, []
     return (
@@ -300,7 +305,7 @@ def estimate_mount(camera, motion, samples):
             camera,
             pitch_up_deg=float(np.degrees(x[0])),
             yaw_left_deg=float(np.degrees(x[1])),
-            roll_deg=float(np.degrees(np.median(motion.gravity[:, 1]))),
+            roll_deg=float(np.degrees(np.median(gravity[:, 1]))),
             height_m=float(x[2]),
         ),
         accepted,

@@ -1,19 +1,20 @@
 """Test synchronized USB recording without a camera or real destination."""
 
 import csv
+import json
 import time
 import unittest
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
 
 from live_navigation import Camera, PhoneFrame, Renderer, Snapshot, recording
 from planned_route import PlannedRoute
-from replay_planned import recorded_routes
+from replay_planned import recorded_cameras, recorded_routes
 from test_live_navigation import gps, imu, route
 
 
@@ -100,6 +101,34 @@ class LiveRecordingTests(unittest.TestCase):
             write(1, gps())
             write(2, snapshot(0, portrait=True))
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_replay_uses_mount_only_on_ready_frames_and_checks_timestamps(self):
+        pose = Camera(height_m=1.59)
+        lens = [442, 441, 321, 180]
+        calibration = Mock()
+        calibration.update.side_effect = [None, (pose, lens)]
+        calibration.report.side_effect = [
+            dict(state="collecting", suitable_s=19, reason=""),
+            dict(state="ready", mount=vars(pose)),
+        ]
+        render = Renderer(Camera(), True, calibration=calibration)
+        with recording(render, self.latest, self.root) as write:
+            for i in range(2):
+                snap = snapshot(i, route())
+                snap.lens = dict(intrinsics_px=lens, rotation_deg=0)
+                write(100 + i, snap)
+        (folder,) = self.root.iterdir()
+        args = folder, Camera(), (640, 360), 2
+        self.assertEqual(list(recorded_cameras(*args)), [(None, None), (pose, lens)])
+        self.assertEqual(list(recorded_cameras(*args, override=True)), [(Camera(), None)] * 2)
+        log = folder / "observations.jsonl"
+        records = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertFalse(records[0]["ribbon_drawn"])
+        self.assertTrue(records[1]["ribbon_drawn"])
+        records[1]["uptime_ns"] += 1
+        log.write_text("\n".join(map(json.dumps, records)))
+        with self.assertRaisesRegex(ValueError, "out of sync"):
+            list(recorded_cameras(*args))
 
     def test_automatic_change_writes_new_geometry_without_a_blank_frame(self):
         with self.writer as write:

@@ -16,7 +16,7 @@ brew install libusbmuxd ffmpeg
 
 - For phone capture, [install Carthing GPS](ios/README.md#install-carthing-gps) from the included Xcode project.
 - For live guidance and new plans, [build Valhalla tiles](#build-routing-tiles) for your region.
-- For pavement masks, lane demos and RibbonNet, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. The default live preview and geometry-only replay work without the weights.
+- For automatic camera calibration, pavement masks, lane demos and RibbonNet, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. Without these weights the basic preview uses the original default geometry and prints a warning.
 - For the neural preview, [train a RibbonNet checkpoint](nn/README.md#train-and-compare) first.
 
 ## Project layout
@@ -85,8 +85,17 @@ Tap **Plan a route**, search for a place, select it and tap **Use this route**. 
 - **Multi-lane road** means the car is outside the usual GPS tolerance but the closest mapped road, heading and travel distance still agree with the plan. The Mac checks nearby roads in the local tiles before allowing extra distance from the centerline. It shows up to 25 m of the road ahead from the car's position. This does not identify the lane or recommend a lane change. A nearby competing road, ramp or planned split can prevent this extension.
 - The Mac automatically checks for a new route to the same destination after three unmatched, recent GPS fixes while moving. It uses the current course and switches only if the new route fits the latest position and heading better. A 15-second cooldown limits repeat requests. The ribbon stays hidden during an uncertain match. Parallel roads and wide highways can still confuse the matcher. **View or change route** followed by **Use this route** requests a fresh plan manually. **Clear route** removes the ribbon and cancels pending work.
 - The iPhone app shows the Mac's OpenStreetMap route in the streaming view, including reroutes. The route picker still shows Apple alternatives.
-- The default preview processes the latest video frame with the planned path and recent lane paint. Use `--geometry-only` to skip lane alignment or `--mount PATH` for camera calibration. YOLOP runs only with the [experimental neural preview](#experimental-neural-preview).
+- The default preview processes the latest video frame with the planned path and recent lane paint. Use `--geometry-only` to skip lane alignment. Automatic calibration still uses YOLOP to identify pavement for tracking.
 - Press **Q** or **Esc** in the window, or Ctrl+C in Terminal, then tap **Stop streaming**. A disconnect ends the preview. Restart the command to reconnect. Without `--record`, preview writes no recordings or route files.
+
+### Automatic camera calibration
+
+With the YOLOP weights installed, the Mac starts [automatic calibration](rendering/auto_calibration.py) on each USB preview or recording, including `--neural`. Use the current Carthing GPS app. Mount the phone firmly in landscape with the rear camera facing forward. Select a destination while parked if you want guidance. Calibration also works without a plan.
+
+- **Calibrating 0/20s** counts suitable driving time using the phone’s exposure clock. The ribbon stays hidden during setup. Look for the reason next to the counter when it pauses. Stops, sharp turns, uncertain speed, stale sensors and unusable pavement tracks do not earn time. Separate good stretches accumulate. If the display says **Waiting for lens data**, check that the current iPhone build is streaming.
+- **Checking consistency** can extend setup beyond 20 seconds. The estimator needs recent GPS speed of at least 4 m/s, stable motion, a matching lens packet and clear ground features. It samples short, mostly straight intervals about every 0.4 s. A single background worker masks vehicles, tracks pavement and uses the gyroscope to separate camera rotation from travel. The Mac checks the estimated height, pitch, yaw and roll against additional observations before use.
+- **Auto calibrated** means the live renderer uses the estimated mount with each frame’s lens values. A route match is still required for a ribbon. Route changes keep the calibration. Large phone rotations, orientation changes, long frame gaps or repeated conflicting estimates restart setup. Restart the preview if you move the phone to another mount. Slow changes can be hard to detect.
+- Use `--mount PATH` to supply a [fixed camera](#replay-the-driven-path), or `--no-auto-calibration` for the previous preview behavior. Neither option runs the automatic fit. The automatic estimate assumes locally flat pavement. It does not measure the phone’s offset from the center of the car or establish absolute lane accuracy.
 
 ### Record during live preview
 
@@ -98,7 +107,7 @@ This single command uses the existing USB connection. Close any previous preview
 
 - `video.mp4` contains the camera footage without overlays. `preview.mp4` contains the corresponding ribbon and status display. Both share the same frame indices and nominal 30 fps. The window can skip frames independently.
 - `timestamps.csv`, `gps.csv` and `imu.csv` use the recorder's existing clock and column formats. The IMU file starts with the first motion sample. Use the timestamps for actual frame intervals.
-- `camera.json` records image dimensions, the mount and preview settings. Each row of `observations.jsonl` records the route match, mapped lanes, paint evidence and ribbon visibility for one frame. Lens intrinsics are included when the phone supplies a matching frame sequence and timestamp. Keep both files with the private recording.
+- `camera.json` records image dimensions, the mount and preview settings. Each row of `observations.jsonl` records the route match, mapped lanes, paint evidence and ribbon visibility for one frame. Lens intrinsics are included when the phone supplies a matching frame sequence and timestamp. When `auto_calibration` is enabled, each observation also records calibration progress, pause reason, check error and the mount when ready. The mount in `camera.json` is the starting geometry. Keep both files with the private recording.
 - `route.json` contains the first successful local OpenStreetMap route. Later plans use `route_2.json`, `route_3.json` and so on. `routes.csv` records the first frame and phone uptime for each change. An empty filename means no plan was active. Without a successful plan there is no route JSON.
 - The recorder saves automatic route changes as new revisions with `properties.rerouted` set to true. Planned replay follows `routes.csv` by default. An explicit `--route` overrides the timeline. Use `preview.mp4` to see the original live rendering.
 
@@ -155,7 +164,7 @@ By default, replay follows the changes in `routes.csv`. If that file is missing,
 
 ### How the planned replay works
 
-At each frame the renderer checks both the phone measurement timestamp and the Mac receipt timestamp. It uses GPS course to initialize heading, gyro rotation between fixes, and speed and acceleration to estimate progress. Position, direction and previous progress select the road segment. The next 45 metres come from the fixed plan. Corners are rounded and the path is projected through the estimated camera mount. Optional visual corrections use only current and earlier frames. Use `--mount` for the same geometry settings as the driven replay below.
+At each frame the renderer checks both the phone measurement timestamp and the Mac receipt timestamp. It uses GPS course to initialize heading, gyro rotation between fixes, and speed and acceleration to estimate progress. Position, direction and previous progress select the road segment. The next 45 metres come from the fixed plan. Corners are rounded and the path is projected through the estimated camera mount. For automatic recordings, planned replay checks the frame number, sequence and uptime before using each saved pose and lens. It withholds the ribbon on uncalibrated frames. An explicit `--mount` overrides this behavior. Optional visual corrections use only current and earlier frames. Use `--mount` for the same geometry settings as the driven replay below.
 
 This is a recorded simulation. It waits for a reliable initial course, holds progress at stops and suppresses guidance on stale sensors or a poor match. Replay follows saved route changes without generating new routes. Road centerlines, GPS drift, hills and approximate camera calibration can place the ribbon in the wrong lane. Use it to review recordings only.
 

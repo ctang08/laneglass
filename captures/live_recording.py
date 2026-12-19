@@ -86,6 +86,7 @@ def _save(events, render, latest, output):
                     schema=1, width=raw.shape[1], height=raw.shape[0],
                     mount=asdict(render.camera),
                     mount_source="user" if render.custom_mount else "default",
+                    auto_calibration=render.calibration is not None,
                     paint_enabled=not render.geometry_only,
                     neural_preview=render.predictor is not None,
                 )

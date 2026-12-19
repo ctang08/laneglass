@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "captures"))
 from live_recording import recording
 from record_drive import PhoneFrame, gps_fields, parse_motion, usb_forwarder, usb_packets
+from auto_calibration import AutoCalibration, Reading, Sensors, TARGET_SECONDS
 
 TITLE = "Carthing | USB preview"
 WAITING = "Select a destination on iPhone"
@@ -77,6 +78,7 @@ class Snapshot:
     lanes: dict | None = None
     match: dict | None = None
     lens: dict | None = None
+    calibration_motion: Reading | None = None
 
 
 class LiveSession:
@@ -103,6 +105,7 @@ class LiveSession:
         self.route_error = None
         self.map_request = self.sent_revision = None
         self.camera_packet = None
+        self.sensors = Sensors()
 
     def select(self, target, map_request=None):
         if self.pending is not None:
@@ -168,13 +171,14 @@ class LiveSession:
             if min(gps_ns, imu_ns) > frame.uptime_ns:
                 break
             if gps_ns <= imu_ns:
-                lat, lon, speed, course, _, _, stamp, _, accuracy, _, course_acc = (
+                lat, lon, speed, course, _, _, stamp, _, accuracy, sigma, course_acc = (
                     self.gps.popleft()
                 )
                 t = gps_ns / 1e9
                 if stamp <= self.last_stamp or t <= self.nav.last_fix:
                     continue
                 self.last_stamp = stamp
+                self.sensors.fix(t, speed, accuracy, sigma)
                 self.fix = (
                     t,
                     lat,
@@ -191,6 +195,7 @@ class LiveSession:
                 if t <= self.nav.last_motion:
                     continue
                 gyro, gravity = row[7:10], row[10:13]
+                self.sensors.motion(t, gyro, gravity, row[6])
                 rate = sum(a * b for a, b in zip(gyro, gravity)) / max(math.hypot(*gravity), 1.0)
                 self.nav.motion(t, rate, row[6], gravity[2])
 
@@ -353,6 +358,7 @@ class LiveSession:
                 accuracy_m=self.fix[5] if self.fix else None,
             ),
             lens,
+            self.sensors.sample(t),
         )
 
 
@@ -416,11 +422,12 @@ class Rendered:
 
 
 class Renderer:
-    def __init__(self, camera, geometry_only, predictor=None, custom_mount=False):
+    def __init__(self, camera, geometry_only, predictor=None, custom_mount=False, calibration=None):
         self.camera = camera
         self.custom_mount = custom_mount
         self.geometry_only = geometry_only
         self.predictor = predictor
+        self.calibration = calibration
         self.count = 0
         self.revision = None
         self.last = -math.inf
@@ -435,6 +442,8 @@ class Renderer:
         drawn = False
         observation = None
         if image.shape[1] < image.shape[0]:
+            if self.calibration is not None:
+                self.calibration.reset()
             status = "Rotate to landscape  /  " + status
             h, w = image.shape[:2]
             width = round(720 * w / h)
@@ -446,14 +455,23 @@ class Renderer:
         else:
             context = snap.lanes or {}
             t = snap.frame.uptime_ns / 1e9
+            camera, lens = self.camera, None
+            calibration = None
+            if self.calibration is not None:
+                pose = self.calibration.update(image, snap.calibration_motion, snap.lens)
+                calibration = self.calibration.report()
+                if pose is not None:
+                    camera, lens = pose
             alignment = (
                 None
                 if self.geometry_only
                 else self.paint.update(self.count, image, snap.ahead, snap.speed, context, t)
             )
-            camera = self.camera
             path, mask = snap.ahead, None
-            if self.predictor is not None and path is not None:
+            waiting = calibration is not None and calibration["state"] != "ready"
+            if waiting:
+                path = None
+            elif self.predictor is not None and path is not None:
                 prediction = self.predictor.update(image, snap)
                 if prediction is None:
                     path = tuple(a[path[0] < 45] for a in path)
@@ -462,15 +480,21 @@ class Renderer:
                     from nn.ribbon_net import camera_with_tilt
 
                     path, mask = prediction
-                    if self.predictor.auto_tilt:
+                    if self.predictor.auto_tilt and calibration is None:
                         camera = camera_with_tilt(camera, snap.pitch)
                     if snap.inputs is not None:
                         status = "NN TEST  /  " + (snap.maneuver or status)
             estimate = self.paint.estimate
             if not self.geometry_only:
                 path = limit_branch(path, context, estimate)
-            drawn = draw(image, camera, path, snap.progress, mask, alignment)
-            if snap.ahead is not None and path is None:
+            drawn = draw(image, camera, path, snap.progress, mask, alignment, intrinsics_px=lens)
+            if waiting:
+                status = f"Calibrating {int(calibration['suitable_s'])}/{TARGET_SECONDS:g}s"
+                if calibration["reason"]:
+                    status += "  /  " + calibration["reason"]
+                if snap.ahead is None:
+                    status += "  /  " + snap.status
+            elif snap.ahead is not None and path is None:
                 status = "Lane uncertain at split"
             elif snap.ahead is not None and not drawn:
                 status = "Route outside camera view"
@@ -478,6 +502,10 @@ class Renderer:
                 paint_sampled=self.paint.last_sample == t, paint=self.paint.measurement,
                 lane_estimate=estimate, ribbon_drawn=drawn,
             )
+            if calibration is not None:
+                observation["calibration"] = calibration
+                if not waiting:
+                    status = "Auto calibrated  /  " + status
             text = lane_caption(context, estimate)
             if text:
                 scale = min(0.63, image.shape[1] / (22 * len(text)))
@@ -491,7 +519,7 @@ class Renderer:
         return Rendered(image, status, drawn, snap.received, observation)
 
 
-def preview(args, camera, predictor=None):
+def preview(args, camera, predictor=None, calibration=None):
     # Keep AppKit on the main thread. Drop older video if rendering falls
     # behind, while the USB worker keeps consuming every sensor event.
     latest = deque(maxlen=1)
@@ -499,7 +527,7 @@ def preview(args, camera, predictor=None):
     count = displayed = 0
     start = time.monotonic()
     previous = last = None
-    render = Renderer(camera, args.geometry_only, predictor, args.mount is not None)
+    render = Renderer(camera, args.geometry_only, predictor, args.mount is not None, calibration)
     if not args.headless:
         cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(TITLE, 1120, 630)
@@ -537,7 +565,10 @@ def preview(args, camera, predictor=None):
                         image = np.full((720, 1280, 3), (36, 28, 21), np.uint8)
                         caption(image, status)
                 if image is not None:
-                    if status != previous and not status.endswith("m remaining"):
+                    became_ready = "Auto calibrated" in status and "Auto calibrated" not in (
+                        previous or ""
+                    )
+                    if became_ready or (status != previous and not status.endswith("m remaining")):
                         print(status, flush=True)
                     previous = status
                     if not args.headless:
@@ -569,6 +600,11 @@ def main():
     parser.add_argument("--tiles", type=Path, default=DEFAULT_TILES)
     parser.add_argument("--port", type=int, default=10110)
     parser.add_argument("--mount", type=Path, help="camera geometry JSON")
+    parser.add_argument(
+        "--no-auto-calibration",
+        action="store_true",
+        help="skip automatic camera setup and use the original preview",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--geometry-only", action="store_true", help="skip lane paint alignment")
     modes.add_argument(
@@ -585,15 +621,22 @@ def main():
         parser.error("Install rendering/requirements-routing.txt first.")
     cv2.setNumThreads(1)
     camera = Camera(**(json.loads(args.mount.read_text()) if args.mount else {}))
+    auto = args.mount is None and not args.no_auto_calibration
+    if auto and not Path(__file__).with_name("yolop-640-640.onnx").is_file():
+        print("No YOLOP weights. Automatic calibration unavailable. Using default geometry.")
+        auto = False
+    predictor = None
     if args.neural:
         if not find_spec("torch"):
             parser.error("Install nn/requirements.txt first.")
         from nn.ribbon_predict import LivePredictor
 
-        with closing(LivePredictor(auto_tilt=args.mount is None)) as predictor:
-            preview(args, camera, predictor)
-    else:
-        preview(args, camera)
+        predictor = LivePredictor(auto_tilt=args.mount is None and not auto)
+    with closing(predictor) if predictor else nullcontext(), ThreadPoolExecutor(
+        max_workers=1
+    ) as pool:
+        calibration = AutoCalibration(camera, pool) if auto else None
+        preview(args, camera, predictor, calibration)
 
 
 if __name__ == "__main__":

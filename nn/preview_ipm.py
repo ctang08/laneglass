@@ -60,6 +60,7 @@ def frame_cameras(drive, indices, shape, mount=None):
         if not 0 <= i < len(stamps) or int(stamps[i]["frame"]) != i:
             raise ValueError(f"Missing timestamp for frame {i}")
     lenses = {}
+    mounted = {}
     log = drive / "observations.jsonl"
     if log.exists() and mount is None:
         with log.open() as stream:
@@ -70,9 +71,14 @@ def frame_cameras(drive, indices, shape, mount=None):
                         raise ValueError(f"Observation out of sync at frame {i}")
                     if row.get("lens"):
                         lenses[i] = row["lens"]["intrinsics_px"]
+                        calibration = row.get("calibration", {})
+                        if calibration.get("state") == "ready":
+                            mounted[i] = Camera(**calibration["mount"])
     for i in indices:
         pose = camera if imu is None else with_gravity(camera, imu, stamps[i])
         source = "gravity" if pose is not camera else ("mount" if fixed else "default")
+        if i in mounted:
+            pose, source = mounted[i], "live_auto"
         seconds = (int(stamps[i]["uptime_ns"]) - int(stamps[0]["uptime_ns"])) / 1e9
         yield i, seconds, pose, source, lenses.get(i)
 

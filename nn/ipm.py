@@ -7,25 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from replay_navigation import Camera
-
-
-def lens_parameters(camera, image_shape, intrinsics_px=None):
-    """Focal lengths and principal point in the decoded landscape image."""
-    h, w = image_shape[:2]
-    if intrinsics_px is None:
-        f = w / (2 * np.tan(np.radians(camera.horizontal_fov_deg) / 2))
-        return np.array([f, f, w / 2, h / 2])
-    k = np.asarray(intrinsics_px, dtype=float)
-    if not (
-        k.shape == (4,)
-        and np.isfinite(k).all()
-        and (k[:2] > 0).all()
-        and 0 <= k[2] < w
-        and 0 <= k[3] < h
-    ):
-        raise ValueError("Invalid intrinsics for the decoded image")
-    return k
+from replay_navigation import Camera, lens_parameters
 
 
 @dataclass(frozen=True)
@@ -57,12 +39,7 @@ class GroundGrid:
         right = (np.arange(self.width_m * ppm) + 0.5) / ppm - self.width_m / 2
         forward = self.forward_m - (np.arange(self.forward_m * ppm) + 0.5) / ppm
         x, z = np.meshgrid(right, forward)
-        uv, depth, _ = camera.project(image_shape, x.ravel(), z.ravel())
-        if intrinsics_px is not None:
-            fx, fy, cx, cy = lens_parameters(camera, image_shape, intrinsics_px)
-            # Keep the renderer's exact mount rotation and replace its pinhole lens.
-            focal = lens_parameters(camera, image_shape)[0]
-            uv = (uv - [w / 2, h / 2]) / focal * [fx, fy] + [cx, cy]
+        uv, depth, _ = camera.project(image_shape, x.ravel(), z.ravel(), intrinsics_px)
 
         valid = (depth > 0.1) & (uv >= 0).all(1) & (uv <= [w - 1, h - 1]).all(1)
         grid = 2 * (uv + 0.5) / [w, h] - 1  # pixel centres, align_corners=False

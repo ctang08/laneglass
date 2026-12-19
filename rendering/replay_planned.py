@@ -89,6 +89,34 @@ def recorded_routes(drive, load):
         }
 
 
+def recorded_cameras(drive, camera, size, count, override=False):
+    """Stream the exact live pose or withhold drawing during automatic setup."""
+    setup = drive / "camera.json"
+    info = json.loads(setup.read_text()) if not override and setup.exists() else {}
+    if not info.get("auto_calibration"):
+        for _ in range(count):
+            yield camera, None
+        return
+    if (info["width"], info["height"]) != size:
+        raise ValueError("Camera dimensions disagree with video")
+    with (drive / "timestamps.csv").open(newline="") as stamps, (
+        drive / "observations.jsonl"
+    ).open() as log:
+        rows = csv.DictReader(stamps)
+        for i in range(count):
+            stamp = next(rows, None)
+            row = json.loads(log.readline())
+            if not stamp or row["frame"] != i or any(
+                row[k] != int(stamp[k]) for k in ("frame", "sequence", "uptime_ns")
+            ):
+                raise ValueError(f"Camera observation out of sync at frame {i}")
+            calibration = row["calibration"]
+            if calibration["state"] == "ready":
+                yield Camera(**calibration["mount"]), row["lens"]["intrinsics_px"]
+            else:
+                yield None, None
+
+
 def label(image, status):
     text = "OSM  /  PLANNED REPLAY"
     if status != "matched":
@@ -157,7 +185,8 @@ def replay(drive, args):
                         "wide_match",
                     ]
                 )
-                for i, t in frames(drive, nav):
+                cameras = recorded_cameras(drive, camera, size, count, args.mount is not None)
+                for (i, t), (pose, lens) in zip(frames(drive, nav), cameras, strict=True):
                     if i in plans:
                         nav.set_route(plans[i])
                         paint = PaintTracker()
@@ -172,10 +201,12 @@ def replay(drive, args):
                         context = lane_context(nav, t)
                         alignment = paint.update(i, image, ahead, nav.speed, context, t)
                         ahead = limit_branch(ahead, context, paint.estimate)
-                    drawn = draw(image, camera, ahead, nav.progress, mask, alignment)
+                    drawn = pose is not None and draw(
+                        image, pose, ahead, nav.progress, mask, alignment, intrinsics_px=lens
+                    )
                     status = nav.status(t)
                     if status == "matched" and not drawn:
-                        status = "out of view"
+                        status = "calibrating" if pose is None else "out of view"
                     counts[status] += 1
                     label(image, status)
                     stream.write(memoryview(image))
