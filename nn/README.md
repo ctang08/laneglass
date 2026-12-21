@@ -8,7 +8,7 @@ The public version lives in `nn/0.12/` and shares code in `nn/shared/`. Each dev
 
 ## Setup
 
-Start with the [macOS setup](../README.md#set-up-on-macos), using the project dependencies. Run commands from the repository root. Install PyTorch and local routing support.
+Start with the [macOS setup](../README.md#set-up-on-macos), using the project dependencies. Reconstructing motion from sensors and video requires YOLOP. [Exporting Mini ground-truth ribbons](0.12/README.md#bench2drive-mini-ground-truth-ribbons) and training on Mini can run without those weights. Run commands from the repository root. Install PyTorch and local routing support.
 
 ```sh
 .venv/bin/python -m pip install -r nn/requirements.txt -r rendering/requirements-routing.txt

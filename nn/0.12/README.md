@@ -2,6 +2,28 @@
 
 The predictor and Mini training procedure carry over from 0.11. Future poses, reference pixels, masks and offline calibration are supervision data only. They must never enter the streaming model.
 
+## Bench2Drive Mini ground-truth ribbons
+
+Use [mini_ribbons.py](mini_ribbons.py) to export the actual driven centerline in the front camera. This uses the existing Mini release, the [model dependencies](../README.md#setup) and FFmpeg. No model weights are needed. Choose an unused folder.
+
+```sh
+.venv/bin/python nn/0.12/mini_ribbons.py \
+    --output captures/predictions/ribbon_012/new_mini_ribbons
+```
+
+For each image, project the vehicle's subsequent 3D positions through the current simulator camera. Follow successive segments for up to 75 m, stopping at the end of the clip. Keep elevation and turns. The line follows the driven path, which can diverge from the navigation plan or lane center.
+
+`index.csv` pairs each unmodified RGB image with its labels. Resolve `rgb` under the Mini dataset root and the remaining file paths under the export directory. Each town stays in its original split. Use only `train` to fit parameters.
+
+| Export | Meaning |
+| --- | --- |
+| `line/*.png` | One-pixel centerline at 1600 × 900. Foreground is 255, background is 0. Includes the projected path behind obstacles. |
+| `visible/*.png` | Same line restricted to simulator road and road-line pixels. Exclude masked path pixels from visible-line loss. Empty masks can result from missing future travel or occlusion. |
+| `stations.npz` | One row per frame and 15 columns at 5 m intervals through 75 m. `uv` holds native column and row, including hidden points, or NaN outside the image. `future_valid` and `in_frame` record availability. `route_eligible` also requires plan coverage and agreement within 1.5 m. `target_valid` adds the road visibility condition. `target` holds 320 × 180 column and row indices or −1. |
+| `previews/` | One JPEG per town and an MP4 for each split at nominal 10 fps. Teal shows the visible line, orange shows the excluded part and white dots mark eligible Ribbon stations. Only the previews use thicker strokes. |
+
+The [trainer](train.py) computes station labels from the simulator by default. It can instead [read the exported stations and exclude reviewed points](#training-with-audited-stations). Both paths apply a shared availability mask across the pose variants. The PNGs are for dense line supervision.
+
 ## Inference
 
 A front camera serves two roles. Painted lane boundaries help locate the vehicle on the planned route. After the pose update, the route queries attend to the original RGB image to refine the trajectory in camera pixels. This is an offline navigation experiment. The live driving preview is separate.
@@ -56,6 +78,21 @@ The first command checks the [Mini manifest](https://github.com/Thinklab-SJTU/Be
 The [Mini adapter](mini.py) uses six training towns (01, 03, 11, 12, 13, 15), two validation towns (04, 10HD) and two test towns (02, 05). It reconstructs an offline surrogate plan from the clip's ordered near-command waypoints. In a streaming application the planned route must already be available. The supplied plan contains no alternative arms. The [collector](https://github.com/Thinklab-SJTU/Bench2Drive/blob/0.0.4/tools/data_collect.py) places GPS 1.4 m behind the vehicle origin. The adapter uses a nominal 0.1 s interval because frame-level timestamps are absent.
 
 The [sample builder](samples.py) runs the tracker for every frame including those with no training label. It replays three independent streams per clip with the reported GPS and a fixed additional offset of 0.5 m left or right in vehicle coordinates. A GPS offset to the left moves a straight route to the right in the vehicle frame. The simulator pose, future expert trace and ground-truth semantic images are reserved for scoring and supervising the trajectory. The reference keeps road and road-line pixels within 1.5 m of the planned route at the true pose. This favors plan-following examples. All methods score the same visible, in-frame stations across the three streams.
+
+### Training with audited stations
+
+To train with an existing point review, supply both the simulator export directory and its exclusion CSV. Use a new run name.
+
+```sh
+runs=captures/predictions/ribbon_012
+.venv/bin/python nn/0.12/train.py --segmenter nn/0.12/weights/mini_lanes/segmentation.pt \
+    --ribbons "$runs/new_mini_ribbons" --exclude-points "$runs/new_mini_audit/flagged_points.csv" \
+    --output "$runs/new_audited_run" --blank-control --epochs 20 --seed 42
+```
+
+Use one row per excluded station with columns `split,town,frame,station_m,column,row`. Frame numbers start at zero. Column and row are the original 1600 × 900 target coordinates rounded down. The loader checks each exclusion against the matching eligible station. It keeps other distances in the same frame, including those sharing a grid cell. The tracker processes every frame. The loss and scoring masks exclude the flagged points in all GPS variants. No audit data enters the model inputs.
+
+In `coverage.json`, town counts show exclusions, eligible points after exclusions and usable points after checking all pose variants. Split totals count all three GPS variants. The checkpoints include fingerprints of the export manifest and the exclusion CSV for paired evaluation. The label files remain unchanged.
 
 ## Use one frame at a time
 
