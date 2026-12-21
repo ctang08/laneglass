@@ -1,4 +1,4 @@
-"""Single-frame camera-space trajectory mixture for Ribbon 0.1."""
+"""Cross-attention over RGB and pose-corrected navigation for Ribbon 0.12."""
 
 from typing import NamedTuple
 
@@ -6,11 +6,17 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from nn.ribbon_net import N, RoadGraph
+from nn.shared.road_graph import N, RoadGraph
 
 RGB_SIZE = (192, 108)  # width, height
 WIDTH, HEIGHT = 320, 180
 MODES = 3
+MAX_OFFSET = 0.10  # fraction of image width / height
+
+
+def planned_stations(nodes, map_uv):
+    """The projection is unavailable for padded, behind-camera or offscreen stations."""
+    return nodes[..., 7].bool() & ((map_uv >= 0) & (map_uv <= 1)).all(-1)
 
 
 class Prediction(NamedTuple):
@@ -21,10 +27,12 @@ class Prediction(NamedTuple):
     planned: torch.Tensor  # B, N, independent of any target masks
 
     @classmethod
-    def from_logits(cls, logits, nodes):
+    def from_logits(cls, logits, nodes, map_uv):
         scores, x, y = logits
         paths = torch.stack((x.argmax(-1), y.argmax(-1)), -1)
-        return cls(scores.softmax(-1), paths, x.softmax(-1), y.softmax(-1), nodes[..., 7].bool())
+        return cls(
+            scores.softmax(-1), paths, x.softmax(-1), y.softmax(-1), planned_stations(nodes, map_uv)
+        )
 
     def pixels(self):
         """B x N x H x W. Each planned station sums to one, padding to zero."""
@@ -33,24 +41,29 @@ class Prediction(NamedTuple):
         return (rows @ self.x.transpose(1, 2)) * self.planned[..., None, None]
 
 
-class Ribbon01(nn.Module):
+def visual_encoder():
+    return nn.Sequential(
+        nn.Conv2d(3, 16, 4, 4),
+        nn.GroupNorm(4, 16),
+        nn.SiLU(),
+        nn.Conv2d(16, 32, 3, 2, 1),
+        nn.GroupNorm(4, 32),
+        nn.SiLU(),
+        nn.Conv2d(32, 48, 3, 2, 1),
+        nn.GroupNorm(4, 48),
+        nn.SiLU(),
+        nn.Conv2d(48, 48, 3, 1, 1),
+        nn.SiLU(),
+    )
+
+
+class Ribbon012(nn.Module):
     """Route queries attend to spatial RGB features in the original camera view."""
 
-    def __init__(self):
+    def __init__(self, *, blank_rgb=False):
         super().__init__()
-        self.visual = nn.Sequential(
-            nn.Conv2d(3, 16, 4, 4),
-            nn.GroupNorm(4, 16),
-            nn.SiLU(),
-            nn.Conv2d(16, 32, 3, 2, 1),
-            nn.GroupNorm(4, 32),
-            nn.SiLU(),
-            nn.Conv2d(32, 48, 3, 2, 1),
-            nn.GroupNorm(4, 48),
-            nn.SiLU(),
-            nn.Conv2d(48, 48, 3, 1, 1),
-            nn.SiLU(),
-        )
+        self.blank_rgb = blank_rgb
+        self.visual = visual_encoder()
         self.position = nn.Parameter(torch.randn(1, 7 * 12, 48) * 0.1)
         self.graph = RoadGraph()
         self.query = nn.Linear(24 + 3, 48)
@@ -62,19 +75,46 @@ class Ribbon01(nn.Module):
         self.register_buffer("cols", (torch.arange(WIDTH) + 0.5) / WIDTH)
         self.register_buffer("rows", (torch.arange(HEIGHT) + 0.5) / HEIGHT)
 
-    def logits(self, rgb, nodes, arms):
-        """No camera calibration, motion, future trace or target mask enters this model."""
-        tokens = self.visual(rgb * 2 - 1).flatten(2).transpose(1, 2) + self.position
+        self.map_position = nn.Linear(2, 48, bias=False)
+        # Token centers in normalized camera coordinates. Give three heads
+        # progressively wider neighborhoods and leave the fourth global.
+        y, x = torch.meshgrid(torch.arange(7), torch.arange(12), indexing="ij")
+        self.register_buffer("token_xy", torch.stack((x, y), -1).flatten(0, 1) + 0.5)
+        self.register_buffer("resolution", torch.tensor([12.0, 7.0]))
+        self.register_buffer("precision", torch.tensor([1.0, 0.5, 0.25, 0.0])[None, :, None, None])
+        # Start at the projected map. Keep independent spreads and mode scores.
+        with torch.no_grad():
+            self.locations.weight.view(MODES, 4, -1)[:, :2].zero_()
+            self.locations.bias.view(MODES, 4)[:, :2].zero_()
+
+    def attention_bias(self, uv):
+        delta = uv[:, :, None] * self.resolution - self.token_xy
+        distance2 = delta.square().sum(-1)
+        return (-0.5 * distance2[:, None] * self.precision).flatten(0, 1)
+
+    def visual_tokens(self, rgb):
+        image = torch.zeros_like(rgb) if self.blank_rgb else rgb * 2 - 1
+        return self.visual(image).flatten(2).transpose(1, 2)
+
+    def logits(self, rgb, nodes, arms, map_uv):
+        """map_uv contains only the current projected plan, never the driven trace."""
+        tokens = self.visual_tokens(rgb) + self.position
         # Mean direction from the car to each route station and inverse station index.
         direction = nodes[..., 1:3].cumsum(1) / self.station
         distance = self.station.reciprocal().expand(len(rgb), -1, -1)
         q = self.query(torch.cat((self.graph(nodes, arms), direction, distance), -1))
-        context, _ = self.attention(q, tokens, tokens, need_weights=False)
+        planned = planned_stations(nodes, map_uv)
+        uv = map_uv.masked_fill(~planned[..., None], 0.5)
+        q = q + self.map_position(uv - 0.5)
+        bias = self.attention_bias(uv)
+        context, _ = self.attention(q, tokens, tokens, attn_mask=bias, need_weights=False)
         features = self.fusion(torch.cat((q, context), -1))
-        mask = nodes[..., 7:8]
+        mask = planned[..., None].to(features.dtype)
         scores = self.score((features * mask).sum(1) / mask.sum(1).clamp_min(1))
         params = self.locations(features).reshape(len(rgb), N, MODES, 4).transpose(1, 2)
-        u, v, sx, sy = params.sigmoid().unbind(-1)
+        centers = uv[:, None] + MAX_OFFSET * params[..., :2].tanh()
+        u, v = centers.unbind(-1)
+        sx, sy = params[..., 2:].sigmoid().unbind(-1)
 
         # Separable logits give an exact spatial softmax without allocating K*H*W per
         # station during training. Each mode can vary its spread with range and scene.
@@ -83,8 +123,8 @@ class Ribbon01(nn.Module):
 
         return scores, axis(self.cols, u, sx), axis(self.rows, v, sy)
 
-    def forward(self, rgb, nodes, arms):
-        return Prediction.from_logits(self.logits(rgb, nodes, arms), nodes)
+    def forward(self, rgb, nodes, arms, map_uv):
+        return Prediction.from_logits(self.logits(rgb, nodes, arms, map_uv), nodes, map_uv)
 
 
 def trajectory_nll(logits, target, valid):

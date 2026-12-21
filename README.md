@@ -16,8 +16,8 @@ brew install libusbmuxd ffmpeg
 
 - For phone capture, [install Carthing GPS](ios/README.md#install-carthing-gps) from the included Xcode project.
 - For live guidance and new plans, [build Valhalla tiles](#build-routing-tiles) for your region.
-- For automatic camera calibration, pavement masks, lane demos and RibbonNet, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. Without these weights the basic preview uses the original default geometry and prints a warning.
-- For the neural preview, [train a RibbonNet checkpoint](nn/README.md#train-and-compare) first.
+- For automatic camera calibration and pavement masks, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. Without these weights the basic preview uses the original default geometry and prints a warning.
+- For lane detector training, follow the [Ribbon 0.12 setup](nn/README.md). Live preview uses map geometry and optional lane alignment.
 
 ## Project layout
 
@@ -25,22 +25,24 @@ brew install libusbmuxd ffmpeg
 | --- | --- |
 | [captures/](captures/) | Phone recorder, JPEG collector, route checks and cleanup tools |
 | [ios/](ios/) | SwiftUI app, Xcode project and [USB instructions](ios/README.md) |
-| [rendering/](rendering/) | Route planning, live preview, lane detection, replay and scoring |
-| [nn/](nn/) | RibbonNet training, inference and comparison tools |
+| [rendering/](rendering/) | Route planning, live preview, camera calibration, lane detection and replay |
+| [nn/](nn/) | [Ribbon 0.12](nn/0.12/README.md) and [shared inputs](nn/shared/) for offline training |
 
 ### Local data
 
-The repository excludes recordings, model weights and map data. Keep private files in the following directories. Git ignores everything under `captures/` except its top-level Python files.
+The repository excludes recordings, model weights and map data. Keep private files in the following directories. Git includes only the listed capture tools under `captures/`. The [allowlist](.gitignore) also keeps older model versions, other model trials, tests and outputs local.
 
 | Local directory | Contents |
 | --- | --- |
 | `captures/drives/` | Video, timestamps, GPS, motion, route selections and optional GPX tracks |
 | `captures/frames/` | JPEG-only sessions from the frame collector |
 | `captures/labels/` | Reference road and lane masks |
-| `captures/predictions/` | Rendered video, masks, cached features, reports and checkpoints |
+| `captures/predictions/` | Rendered video, masks, cached features and reports |
+| `nn/0.12/weights/` | Local lane and trajectory checkpoints |
+| `data/bench2drive_mini/` | Simulator archives and extracted images and annotations |
 | `maps/` | OpenStreetMap downloads and local routing tiles |
 
-New recordings start in `captures/drives/unseen_data/` with a local timestamp such as `drive_2026-01-02_15-04-05`. A successful RibbonNet training run moves the drives supplied to `--train` into `captures/drives/trained/`. This records past training use across runs. Validation, testing, feature extraction and replay leave the folders in place. A drive in `unseen_data` may already have been evaluated.
+New recordings start in `captures/drives/unseen_data/` with a local timestamp such as `drive_2026-01-02_15-04-05`. Earlier training runs placed some recordings in `captures/drives/trained/`. Ribbon 0.12 leaves both folders unchanged. Folder membership alone does not establish whether a drive has been evaluated.
 
 Use the drive folder name alone for replay and routing. Both groups and legacy flat recordings are searched in timestamp order. For renamed drives, keep the local `captures/drives/drive_ids.csv` with the recordings. It maps readable names to the original IDs used by checkpoints and prediction folders.
 
@@ -90,7 +92,7 @@ Tap **Plan a route**, search for a place, select it and tap **Use this route**. 
 
 ### Automatic camera calibration
 
-With the YOLOP weights installed, the Mac starts [automatic calibration](rendering/auto_calibration.py) on each USB preview or recording, including `--neural`. Use the current Carthing GPS app. Mount the phone firmly in landscape with the rear camera facing forward. Select a destination while parked if you want guidance. Calibration also works without a plan.
+With the YOLOP weights installed, the Mac starts [automatic calibration](rendering/auto_calibration.py) on each USB preview or recording. Use the current Carthing GPS app. Mount the phone firmly in landscape with the rear camera facing forward. Select a destination while parked if you want guidance. Calibration also works without a plan.
 
 - **Calibrating 0/20s** counts suitable driving time using the phone’s exposure clock. The ribbon stays hidden during setup. Look for the reason next to the counter when it pauses. Stops, sharp turns, uncertain speed, stale sensors and unusable pavement tracks do not earn time. Separate good stretches accumulate. If the display says **Waiting for lens data**, check that the current iPhone build is streaming.
 - **Checking consistency** can extend setup beyond 20 seconds. The estimator needs recent GPS speed of at least 4 m/s, stable motion, a matching lens packet and clear ground features. It samples short, mostly straight intervals about every 0.4 s. A single background worker masks vehicles, tracks pavement and uses the gyroscope to separate camera rotation from travel. The Mac checks the estimated height, pitch, yaw and roll against additional observations before use.
@@ -110,16 +112,6 @@ This single command uses the existing USB connection. Close any previous preview
 - `camera.json` records image dimensions, the mount and preview settings. Each row of `observations.jsonl` records the route match, mapped lanes, paint evidence and ribbon visibility for one frame. Lens intrinsics are included when the phone supplies a matching frame sequence and timestamp. When `auto_calibration` is enabled, each observation also records calibration progress, pause reason, check error and the mount when ready. The mount in `camera.json` is the starting geometry. Keep both files with the private recording.
 - `route.json` contains the first successful local OpenStreetMap route. Later plans use `route_2.json`, `route_3.json` and so on. `routes.csv` records the first frame and phone uptime for each change. An empty filename means no plan was active. Without a successful plan there is no route JSON.
 - The recorder saves automatic route changes as new revisions with `properties.rerouted` set to true. Planned replay follows `routes.csv` by default. An explicit `--route` overrides the timeline. Use `preview.mp4` to see the original live rendering.
-
-## Experimental neural preview
-
-With the YOLOP weights and a [trained RibbonNet checkpoint](nn/README.md), use the same USB workflow and add `--neural`. Omit `--record` to preview without saving.
-
-```sh
-.venv/bin/python rendering/live_navigation.py --neural --record
-```
-
-The status bar shows **NN TEST** when inference is active. The model rotates short segments of the planned route and projects up to 75 m ahead. Camera field of view, the flat-road assumption and the length of the available plan still limit visibility. If the detector is warming up or its output is over half a second old, the display falls back to geometry for up to 45 m. The short multi-lane preview skips learned heading corrections and keeps vehicle masking when available. Unmatched routes and stale motion still suppress the ribbon.
 
 ## Record
 
@@ -142,7 +134,7 @@ For a drive recorded with a plan, replay the latest recording or add its folder 
 
 Each drive gets `planned_geometry.mp4` (phone sensors and map alone) or `planned.mp4` (also clips to YOLOP pavement and aligns with paint on straights). The matching CSV records status, distance along the plan, GPS distance to the matched road segment, heading and whether a ribbon was drawn. Coverage measures how often an overlay appeared. It cannot establish lane accuracy.
 
-Planned replay checks nearby roads with the local Valhalla tiles, just like live preview. Use `--tiles PATH` for another region. The CSV marks short multi-lane previews with `wide_match=1`. Missing tiles or unavailable lane data leave the usual distance threshold in effect. Training and neural comparison continue to use the stricter matches for their labels and scores.
+Planned replay checks nearby roads with the local Valhalla tiles, just like live preview. Use `--tiles PATH` for another region. The CSV marks short multi-lane previews with `wide_match=1`. Missing tiles or unavailable lane data leave the usual distance threshold in effect. Model training uses the stricter matches for labels and scores.
 
 ### Make a new plan
 
@@ -207,25 +199,27 @@ The base pitch comes from median phone gravity. The renderer applies bounded pit
 }
 ```
 
-## Other tools
+## Manage local recordings
 
-- `rendering/score_drives.py` reads JPEG sessions, checks optional binary masks in `captures/labels/<drive name>/{road,lanes}/` and saves predictions. `rendering/preview_navigation.py` uses those predictions for the original straight-ahead demonstration.
-- `captures/clear_xy.py` lists JPEG sessions. Add `--drives` to list full recordings instead. `--drive NAME` or `--all` requires typing `DELETE` to permanently remove selected sessions. Neither mode removes predictions, which may contain private video or locations.
+`captures/clear_xy.py` lists JPEG sessions. Add `--drives` to list full recordings instead. `--drive NAME` or `--all` requires typing `DELETE` to permanently remove selected sessions. Both modes leave predictions in place. They can contain private video or locations.
 
 ## Tests
 
-Install `nn/requirements.txt` to include the PyTorch tests. The suites use synthetic inputs and temporary directories, apart from one [optional check against local recordings](nn/README.md#prepare-and-review-training-targets).
+From the repository root, these commands check the public entry points without loading a recording or connecting a phone. The trainer requires the [model dependencies](nn/README.md#setup).
 
 ```sh
-.venv/bin/python -m unittest discover -s captures
-.venv/bin/python -m unittest discover -s rendering
-.venv/bin/python -m unittest discover -s nn -t .
+.venv/bin/python captures/record_drive.py --help
+.venv/bin/python rendering/live_navigation.py --help
+.venv/bin/python nn/0.12/pretrain.py --help
 ```
+
+The synthetic test suites live in ignored directories. In the development checkout, run `.venv/bin/python tests/run.py` to check capture, rendering and models in a temporary source tree. Recorded-drive checks are separate.
 
 ## Committing changes
 
-1. Run `git status --short --branch`, `git diff` and `git diff --cached`. Inspect new files separately. Group one change with its tests and documentation, leaving unrelated edits out of the commit.
-2. Keep [recordings and generated files](#project-layout) local. Under `captures/`, stage only top-level Python tools and tests. Check for real drive IDs, coordinates, credentials and private notes in the diff. Use `git check-ignore -v PATH` to check where a new export is ignored.
-3. Run the relevant [tests](#tests) from the repository root. Run all three suites for changes shared across capture, rendering and training. For iOS changes, also build the CarthingGPS scheme in Xcode for an iOS simulator.
-4. Stage named files with `git add -- PATH...` or select individual changes with `git add -p -- PATH`. Review `git diff --cached --stat` and `git diff --cached`, then run `git diff --cached --check` for whitespace errors.
-5. Commit with a short imperative subject such as `git commit -m "Reject stale camera metadata during replay"`. Confirm the result with `git log -1 --oneline` and `git status --short --branch`. Pushing is a separate step.
+1. Review the branch, index, working changes and new files with `git status --short --branch`, `git diff --cached` and `git diff`. Group related source and public documentation together.
+2. Keep one active Ribbon version and its required shared code alongside the core app, capture and rendering tools. Keep tests, archived versions, model trials, local notes, weights and [recordings](#local-data) private. Check new paths with `git check-ignore -v PATH`. Never force-add private files.
+3. On a version change, replace the version block in [`.gitignore`](.gitignore) and update the instructions and imports. Remove the previous version from the index in the same review while retaining its local files. Check `git ls-files -ci --exclude-standard` for files that are still tracked despite ignore rules.
+4. Run the relevant [tests](#tests). Run all suites for shared changes. Build the CarthingGPS scheme on an iOS simulator for app changes.
+5. Stage named paths with `git add -- PATH...` or select changes with `git add -p -- PATH`. Inspect `git diff --cached --stat` and `git diff --cached`, then run `git diff --cached --check`. Check for real drive IDs, coordinates, credentials and private notes.
+6. Use a short imperative commit subject. Check `git log -1 --oneline` and `git status --short --branch` afterward. Push only when requested.

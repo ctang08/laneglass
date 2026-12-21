@@ -1,51 +1,128 @@
-# Local environment and caches
+# Public project files. New scratch files and folders stay local by default.
+/*
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!/requirements.txt
+!/ios/
+!/captures/
+!/rendering/
+!/nn/
+
+# The shared app lives in ios/CarthingGPS and its Xcode project.
+/ios/car ios/
+
+# Only the recorder and its supporting tools belong next to local captures.
+/captures/*
+!/captures/clear_xy.py
+!/captures/collect_frames.py
+!/captures/live_recording.py
+!/captures/record_drive.py
+!/captures/route_check.py
+
+# Live navigation, replay and their dependencies.
+/rendering/*
+!/rendering/auto_calibration.py
+!/rendering/drive_paths.py
+!/rendering/lane_alignment.py
+!/rendering/lane_guidance.py
+!/rendering/live_navigation.py
+!/rendering/mount_calibration.py
+!/rendering/osm_route.py
+!/rendering/planned_route.py
+!/rendering/replay_masks.py
+!/rendering/replay_navigation.py
+!/rendering/replay_planned.py
+!/rendering/requirements-routing.txt
+!/rendering/trajectory.py
+!/rendering/yolop.py
+
+# Publish one Ribbon version. Archives, model trials and tests are local.
+# Replace the version block when promoting a model. Retire the previous
+# tracked paths in that same change. Ignore rules alone cannot untrack them.
+/nn/*
+!/nn/README.md
+!/nn/__init__.py
+!/nn/requirements.txt
+!/nn/shared/
+/nn/shared/*
+!/nn/shared/__init__.py
+!/nn/shared/cameras.py
+!/nn/shared/prepare_drive.py
+!/nn/shared/road_graph.py
+!/nn/shared/route_targets.py
+!/nn/shared/vision.py
+
+!/nn/0.12/
+/nn/0.12/*
+!/nn/0.12/README.md
+!/nn/0.12/mini.py
+!/nn/0.12/mini_labels.py
+!/nn/0.12/mini_ribbons.py
+!/nn/0.12/pipeline.py
+!/nn/0.12/pose.py
+!/nn/0.12/pretrain.py
+!/nn/0.12/ribbon012.py
+!/nn/0.12/samples.py
+!/nn/0.12/storage012.py
+!/nn/0.12/train.py
+!/nn/0.12/odometry.py
+!/nn/0.12/phone_labels.py
+
+# Tests and model trials anywhere, including inside otherwise public folders.
+test/
+tests/
+test_*.py
+*_test.py
+*Tests/
+*Tests.swift
+models/
+benchmarks/
+scratch/
+*.ipynb
+
+# Local settings and caches
 .DS_Store
-/.codex/
 .venv/
 .env
 .env.*
-!.env.example
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 
-# Only the top-level Python tools in captures/ belong in Git.
-/captures/*
-!/captures/*.py
-
-# Legacy output folders and sessions created with --output
-/data/
-/drives/
-/frames/
-/predictions/
-/labels/
+# Private data and generated files, including custom output directories
 drive_*/
-
-# Video, telemetry and route exports outside the default directories
+drives/
+frames/
+predictions/
+labels/
+runs/
+outputs/
+checkpoints/
+weights/
 *.mp4
 *.mov
 *.avi
 *.jpg
 *.jpeg
+*.png
 *.csv
 *.gpx
 *.geojson
 *.npz
 *.npy
+*.jsonl
 route.json
 route_*.json
 mount.json
 calibration.json
 camera.json
-observations.jsonl
-
-# Local models and training checkpoints
 *.onnx
 *.pth
 *.pt
 *.ckpt
-
-# Locally built Valhalla graph and map downloads
-/maps/
+*.safetensors
+*.mlmodel
+*.mlpackage/
 *.osm.pbf

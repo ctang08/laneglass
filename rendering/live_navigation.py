@@ -88,7 +88,7 @@ class LiveSession:
         self.submit = submit
         self.neural = neural
         if neural:
-            from nn.ribbon_net import MotionNavigator
+            from nn.shared.road_graph import MotionNavigator
 
             self.nav = MotionNavigator()
         else:
@@ -329,7 +329,7 @@ class LiveSession:
                 }[state]
         inputs, hint = None, ""
         if self.neural and ahead is not None and not nav.wide_match:
-            from nn.ribbon_net import graph
+            from nn.shared.road_graph import graph
 
             nodes, arms, hint = graph(nav.route, nav.progress, nav.heading, ahead)
             inputs = nodes, arms, nav.window(t)
@@ -607,9 +607,11 @@ def main():
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--geometry-only", action="store_true", help="skip lane paint alignment")
-    modes.add_argument(
-        "--neural", action="store_true", help="experimental RibbonNet and vehicle masking"
-    )
+    parser.set_defaults(neural=False)
+    if find_spec("nn.ribbon_predict"):
+        modes.add_argument(
+            "--neural", action="store_true", help="local RibbonNet 0.0 and vehicle masking"
+        )
     parser.add_argument("--headless", action="store_true", help="check the stream without a window")
     parser.add_argument("--duration", type=float, help="optional test duration in seconds")
     args = parser.parse_args()

@@ -9,7 +9,7 @@ from osm_route import DEFAULT_TILES, plan
 from planned_route import PlannedRoute
 from replay_planned import frames, recorded_routes
 
-from .ribbon_net import DISTANCES, MotionNavigator
+from .road_graph import DISTANCES, MotionNavigator
 
 
 def load_plan(drive, filename, *, lanes=False):

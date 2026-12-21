@@ -1,3 +1,0 @@
--r requirements.txt
-efficientnet_pytorch==0.7.0
-torchvision==0.29.2

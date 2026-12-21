@@ -1,8 +1,7 @@
-"""A bounded heading residual over a directed, planned road graph."""
+"""Planned road graph inputs, motion history and the shared graph encoder."""
 
 import math
 from collections import deque
-from dataclasses import replace
 
 import numpy as np
 import torch
@@ -54,14 +53,6 @@ class MotionNavigator(Navigator):
 
     def ahead(self, t):
         return super().ahead(t, HORIZON + 0.25)
-
-
-def camera_with_tilt(camera, pitch):
-    # Gravity includes road grade. Limit its influence relative to the mount.
-    if pitch is None:
-        return camera
-    offset = max(-5.0, min(5.0, 0.75 * (pitch - camera.pitch_up_deg)))
-    return replace(camera, pitch_up_deg=camera.pitch_up_deg + offset)
 
 
 def command(junction):
@@ -135,55 +126,3 @@ class RoadGraph(nn.Module):
             nxt = torch.cat([h[:, 1:], pad], 1)
             h = (h + torch.nn.functional.silu(layer(torch.cat([prev, h, nxt], -1)))) * valid
         return h
-
-
-class RibbonNet(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.graph = RoadGraph()
-        self.visual = nn.Sequential(
-            nn.Conv2d(4, 8, 5, 3, 2),
-            nn.SiLU(),
-            nn.Conv2d(8, 12, 3, 2, 1),
-            nn.SiLU(),
-            nn.Conv2d(12, 16, 3, 2, 1),
-            nn.SiLU(),
-            nn.AdaptiveAvgPool2d((2, 5)),
-            nn.Flatten(),
-            nn.Linear(160, 24),
-            nn.SiLU(),
-        )
-        self.imu = nn.GRU(3, 16, batch_first=True)
-        self.head = nn.Sequential(nn.Linear(64, 32), nn.SiLU(), nn.Dropout(0.1), nn.Linear(32, 1))
-        nn.init.zeros_(self.head[-1].weight)
-        nn.init.zeros_(self.head[-1].bias)
-
-    def forward(self, nodes, arms, vision, motion):
-        h = self.graph(nodes, arms)
-        image = self.visual(vision)
-        _, last = self.imu(motion)
-        context = torch.cat([image, last[0]], -1)[:, None].expand(-1, h.shape[1], -1)
-        raw = self.head(torch.cat([h, context], -1)).squeeze(-1)
-        return bound_corrections(nodes, raw)
-
-
-def bound_corrections(nodes, raw):
-    """Limit the correction on straights, allowing more freedom in bends."""
-    bend = torch.nn.functional.max_pool1d(nodes[:, :, 3].abs().unsqueeze(1), 3, 1, 1)
-    limit = 0.085 + 0.24 * (bend.squeeze(1) * 3).clamp(0, 1)
-    return raw.tanh() * limit * nodes[:, :, 7]
-
-
-def corrected(nodes, delta):
-    """Rotate chords, retaining the planned branch and distance parameterization."""
-    x, y = nodes[:, :, 1] * STEP, nodes[:, :, 2] * STEP
-    c, s = delta.cos(), delta.sin()
-    return torch.stack([x * c + y * s, y * c - x * s], -1).cumsum(1)
-
-
-def apply_delta(path, delta):
-    s, x, y = path
-    angle = np.interp(s[1:] - 0.125, DISTANCES - STEP / 2, delta)
-    dx, dy = np.diff(x), np.diff(y)
-    c, t = np.cos(angle), np.sin(angle)
-    return s, np.r_[0.0, np.cumsum(dx * c + dy * t)], np.r_[0.0, np.cumsum(dy * c - dx * t)]

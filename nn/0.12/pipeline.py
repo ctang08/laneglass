@@ -1,0 +1,82 @@
+"""Ribbon 0.12 forward pipeline. Supply one planned route per continuous stream."""
+
+from dataclasses import dataclass
+from typing import NamedTuple
+
+import cv2
+import numpy as np
+import torch
+
+from nn.shared.road_graph import graph, sample
+from pose import Estimate, Tracker, lane_centers
+from pretrain import Segmenter
+from ribbon012 import RGB_SIZE, Prediction, Ribbon012
+
+
+def resize_rgb(image):
+    """Raw front camera RGB, with the full field of view intact."""
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError("Expected uint8 RGB")
+    return cv2.resize(image, RGB_SIZE, interpolation=cv2.INTER_AREA).transpose(2, 0, 1)
+
+
+class PlanInputs(NamedTuple):
+    nodes: np.ndarray
+    arms: np.ndarray
+    anchors: np.ndarray
+    pixels: np.ndarray
+
+
+def reproject(route, pose, camera):
+    progress, path = route.local(pose)
+    nodes, arms, _ = graph(route, progress, pose[2] + np.pi / 2, path)
+    r, f = sample(path).T
+    uv, inside = camera.project(np.column_stack((f, r, np.zeros_like(f))))
+    available = inside & (nodes[:, 7] > 0)
+    norm = np.minimum((uv + 0.5) / [camera.width, camera.height], 1.0)
+    anchors = np.where(available[:, None], norm, -1.0).astype(np.float32)
+    return PlanInputs(nodes, arms, anchors, np.where(available[:, None], uv, np.nan))
+
+
+def update(tracker, observation, camera, lanes):
+    state = tracker.step(observation, lanes)
+    return state, reproject(tracker.route, state.corrected, camera)
+
+
+@dataclass
+class Frame:
+    pose: Estimate
+    plan: PlanInputs
+    prediction: Prediction
+
+
+class RibbonPipeline:
+    """Camera → frozen lane detector → tracker → map queries + trainable RGB → distribution."""
+
+    def __init__(self, route, segmenter, model, device="cpu"):
+        self.device = device
+        self.segmenter = segmenter.eval().to(device)
+        self.model = model.eval().to(device)
+        self.tracker = Tracker(route)
+
+    @classmethod
+    def load(cls, path, route, device="cpu"):
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        if checkpoint["version"] not in ("Ribbon 0.12", "Ribbon 0.11", "Ribbon 0.2"):
+            raise ValueError("Expected a Ribbon 0.12 checkpoint")
+        segmenter = Segmenter()
+        segmenter.load_state_dict(checkpoint["detector"])
+        model = Ribbon012(blank_rgb=checkpoint["blank_rgb"])
+        model.load_state_dict(checkpoint["model"])
+        return cls(route, segmenter, model, device)
+
+    @torch.inference_mode()
+    def step(self, image, observation, camera):
+        if image.shape[:2] != (camera.height, camera.width):
+            raise ValueError("Calibration and image dimensions disagree")
+        rgb = torch.from_numpy(resize_rgb(image)[None]).to(self.device).float() / 255
+        probability = self.segmenter(rgb).softmax(1)[0].cpu().numpy()
+        lanes = lane_centers(probability, camera)
+        state, plan = update(self.tracker, observation, camera, lanes)
+        features = (torch.from_numpy(t[None]).to(self.device) for t in plan[:3])
+        return Frame(state, plan, self.model(rgb, *features))

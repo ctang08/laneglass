@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from nn.ipm_calibration import angles, fit_mount, observe, tracks
+from mount_calibration import angles, fit_mount, observe, tracks
 from replay_navigation import lens_parameters
 
 TARGET_SECONDS = 20.0
@@ -102,7 +102,7 @@ class RoadObserver:
         self.detector = None
 
     def __call__(self, first, second, k0, k1, spin, travel, tilt):
-        from nn.ribbon_vision import extract
+        from nn.shared.vision import extract
         from yolop import create_session
 
         if self.detector is None:

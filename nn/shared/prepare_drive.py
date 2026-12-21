@@ -15,8 +15,8 @@ from drive_paths import CAPTURES, drive_id, replay_drives
 from lane_guidance import PaintTracker, lane_context
 from trajectory import Trajectory
 
-from .ribbon_net import ARMS, DISTANCES, HISTORY, HORIZON, N, graph, sample
-from .ribbon_vision import STRIDE, cache
+from .road_graph import ARMS, DISTANCES, HISTORY, HORIZON, N, graph, sample
+from .vision import STRIDE, cache
 from .route_targets import load_plan, reviewed_exclusions, timeline, trusted_distances
 
 
@@ -67,11 +67,12 @@ def read_log(stream, stamp, revision):
     return row
 
 
-def build_samples(drive, *, perception):
+def build_samples(drive, *, perception, label_track=None):
     """Build the same inputs, targets and masks for preparation and fitting.
 
     Only preparation needs legacy video paint estimates and reviewed lanes.
     Both paths must process every change and logged match between samples.
+    An optional offline label track can only tighten the route eligibility mask.
     """
     with (drive / "timestamps.csv").open(newline="") as stream:
         stamps = list(csv.DictReader(stream))
@@ -202,6 +203,15 @@ def build_samples(drive, *, perception):
     review = reviewed_exclusions(labels / "events.jsonl", drive_id(drive), revisions, frames, truth)
     out["review_excluded"] = automatic & review
     out["route_target_valid"] = automatic & ~review
+    if label_track is not None:
+        if truth is None or not np.array_equal(label_track.time, truth.time):
+            raise ValueError("The alternate label track must use the same frame clock")
+        # Recheck the cutoff under the new arc length as well as the original one.
+        kept = trusted_distances(label_track, frames, boundaries)
+        removed = reviewed_exclusions(
+            labels / "events.jsonl", drive_id(drive), revisions, frames, label_track
+        )
+        out["label_route_valid"] = out["route_target_valid"] & kept & ~removed
     # Avoid bridging camera dropouts, plan changes and temporary lost matches.
     gaps = np.diff([int(row["uptime_ns"]) for row in stamps]) > 150_000_000
     continuous = np.diff(np.r_[0, gaps.cumsum()][frames]) == 0
