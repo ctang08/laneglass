@@ -1,6 +1,6 @@
 # Ribbon
 
-The [Ribbon 0.12](0.12/README.md) [inference pipeline](0.12/pipeline.py) still uses camera-detected lane markings to correct the pose before projecting the plan. It passes the geometry and current RGB features to [cross-attention](0.12/ribbon012.py). The [trainer](0.12/train.py) runs on Bench2Drive Mini. Live USB guidance is separate.
+[Ribbon 0.12](0.12/README.md) reconstructs offline reference paths from video, GPS and IMU on [iPhone](0.12/README.md#iphone-reference-paths). The [inference pipeline](0.12/pipeline.py) still uses camera-detected lane markings to correct the pose before projecting the plan. It passes the geometry and current RGB features to [cross-attention](0.12/ribbon012.py). The [trainer](0.12/train.py) runs on Bench2Drive Mini. Live USB guidance is separate.
 
 ## Folder layout
 

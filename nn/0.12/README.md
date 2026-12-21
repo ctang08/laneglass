@@ -1,6 +1,30 @@
 # Ribbon 0.12
 
-The predictor and Mini training procedure carry over from 0.11. Future poses, reference pixels, masks and offline calibration are supervision data only. They must never enter the streaming model.
+This version reconstructs the driven path from future frames on [iPhone](phone_labels.py). The predictor and Mini training procedure carry over from 0.11. Future poses, reference pixels, masks and offline calibration are supervision data only. They must never enter the streaming model.
+
+## iPhone reference paths
+
+Follow the [setup](../README.md#setup) and prepare [phone masks](../README.md#phone-data-utilities) once. Choose an unused output folder. Use `--drive NAME` for a single recording or `--all` to process recordings separately without changing their split.
+
+```sh
+.venv/bin/python nn/0.12/phone_labels.py --all \
+    --output captures/predictions/ribbon_012/new_phone_run
+```
+
+For each frame, ask where the phone will be after another 2, 4, …, 60 m of travel. Interpolate between the two future frames bracketing each distance. Subtract the current position, rotate into the current right/forward axes and project through the **current** camera. This follows the distance sampling of [OLRA, section IV-A](https://arxiv.org/html/2606.16101v1#S4.SS1). OLRA uses nuScenes ego poses. Phone poses are estimates. These labels describe the driven path, including turns after a stop and deviations from the navigation plan.
+
+1. [GPS and IMU replay](../../rendering/trajectory.py) combines measured speed, position and gravity-referenced gyro motion. The [odometry pass](odometry.py) tracks corners on likely pavement from the later image back to the earlier image. Use up to four frames per step, shortening the interval to keep travel within 1.25 m whenever the frame rate permits. Vehicle masks, a return flow check and a robust planar motion fit reject suspect tracks. The estimated mount height sets metric scale. Paired ground locations constrain translation and yaw.
+2. Blend accepted visual increments with phone motion. The maximum gains are 0.55 for translation and 0.20 for yaw. Distribute increments across raw frames by measured travel. Remove slow drift relative to the phone solution with symmetric smoothing over distance. GPS/IMU supplies motion where visual evidence is missing. A stopped car accumulates no distance. A reverse interval, invalid pose or frame gap over 150 ms breaks a trace. Never extrapolate past the end.
+3. Save the full driven path before opening any planned route. In a separate pass, restrict the Ribbon targets to existing match and review rules and recheck their cutoffs at the new arc length. Require an in-frame pixel outside detected vehicles and visual support over at least half the traversed distance. This threshold is a conservative experiment setting. Remaining unknown occlusions, grade, motion of the phone and errors in the mount or assumed lens can still bias the labels.
+
+Each successful recording has a local folder in the run. The manifest records its split, route source, calibration and counts. Skipped clips have a reason. A retrospective plan is development data and gives no independent evidence of driver intent.
+
+| File | Fields and interpretation |
+| --- | --- |
+| `odometry.npz` | `frame` gives edge endpoints. Each adjacent pair has track counts, median retained round trip in pixels at 640 px width, fit residual, translation, yaw and inlier count. Zero inliers means no accepted visual update. |
+| `poses.npz` | Raw-frame timestamps in seconds, east/north positions in metres, heading clockwise from north in radians, cumulative travel, visually supported travel, ground-to-pixel matrices and image shape. |
+| `future.npz` | All frames × 30 distances. Each `valid` point has `right_forward_m`, end index `future_frame` and interpolation `fraction` between that index minus one and that index. `vo_fraction` is supported travel divided by station distance. `uv` holds original column and row only when `in_frame`. Missing future indices are −1. Missing coordinates are NaN. |
+| `ribbon.npz` | Every twelfth frame × 15 stations from 5–75 m. The same fields plus independent `route_eligible`, `vehicle_masked` and final `target_valid` masks. Use only `target_valid` for the trajectory loss. `target` contains 320 × 180 column and row indices or −1. Drives without a plan retain the driven trace but supply no route targets. |
 
 ## Bench2Drive Mini ground-truth ribbons
 
