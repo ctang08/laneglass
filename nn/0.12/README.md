@@ -42,16 +42,20 @@ The [map encoder](../shared/road_graph.py) builds one query every 5 m up to 75 m
 
 ## Training
 
-Install the [model dependencies](../README.md#setup). From the repository root, choose unused run names. Each training run writes reports to the output path and checkpoints to `nn/0.12/weights/<run-name>/`.
+Install the [model dependencies](../README.md#setup). From the repository root, choose unused run names. Each training run writes reports to the output path and checkpoints to `nn/0.12/weights/<run-name>/`. The lane detector is bundled into both trajectory checkpoints.
 
 ```sh
 runs=captures/predictions/ribbon_012
 .venv/bin/python nn/0.12/pretrain.py --download --output "$runs/mini_lanes"
+.venv/bin/python nn/0.12/train.py --segmenter nn/0.12/weights/mini_lanes/segmentation.pt \
+    --output "$runs/mini_run" --blank-control --epochs 20 --seed 42
 ```
 
-The first command checks the [Mini manifest](https://github.com/Thinklab-SJTU/Bench2Drive/blob/0.0.4/docs/bench2drive_mini_10.json) and downloads missing archives to `data/bench2drive_mini/`. It trains on road and road-line labels and selects by mean foreground IoU.
+The first command checks the [Mini manifest](https://github.com/Thinklab-SJTU/Bench2Drive/blob/0.0.4/docs/bench2drive_mini_10.json) and downloads missing archives to `data/bench2drive_mini/`. It trains on road and road-line labels and selects by mean foreground IoU. A compatible 0.10 Mini segmentation checkpoint with the same split can also initialize this experiment. The blank control uses the same initialization, order and corrected poses. It zeros only the normalized image tensor for the second CNN, leaving the lane detector active. Each run selects its own lowest 5–45 m validation error.
 
 The [Mini adapter](mini.py) uses six training towns (01, 03, 11, 12, 13, 15), two validation towns (04, 10HD) and two test towns (02, 05). It reconstructs an offline surrogate plan from the clip's ordered near-command waypoints. In a streaming application the planned route must already be available. The supplied plan contains no alternative arms. The [collector](https://github.com/Thinklab-SJTU/Bench2Drive/blob/0.0.4/tools/data_collect.py) places GPS 1.4 m behind the vehicle origin. The adapter uses a nominal 0.1 s interval because frame-level timestamps are absent.
+
+The [sample builder](samples.py) runs the tracker for every frame including those with no training label. It replays three independent streams per clip with the reported GPS and a fixed additional offset of 0.5 m left or right in vehicle coordinates. A GPS offset to the left moves a straight route to the right in the vehicle frame. The simulator pose, future expert trace and ground-truth semantic images are reserved for scoring and supervising the trajectory. The reference keeps road and road-line pixels within 1.5 m of the planned route at the true pose. This favors plan-following examples. All methods score the same visible, in-frame stations across the three streams.
 
 ## Use one frame at a time
 

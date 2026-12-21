@@ -1,6 +1,6 @@
 # Ribbon
 
-The [Ribbon 0.12](0.12/README.md) [inference pipeline](0.12/pipeline.py) still uses camera-detected lane markings to correct the pose before projecting the plan. It passes the geometry and current RGB features to [cross-attention](0.12/ribbon012.py). Live USB guidance is separate.
+The [Ribbon 0.12](0.12/README.md) [inference pipeline](0.12/pipeline.py) still uses camera-detected lane markings to correct the pose before projecting the plan. It passes the geometry and current RGB features to [cross-attention](0.12/ribbon012.py). The [trainer](0.12/train.py) runs on Bench2Drive Mini. Live USB guidance is separate.
 
 ## Folder layout
 
@@ -14,7 +14,7 @@ Start with the [macOS setup](../README.md#set-up-on-macos), using the project de
 .venv/bin/python -m pip install -r nn/requirements.txt -r rendering/requirements-routing.txt
 ```
 
-Follow the [Mini training instructions](0.12/README.md#training) to fit the lane detector. All run names must be unique within this version.
+Follow the [Mini training instructions](0.12/README.md#training) to fit the lane detector and trajectory model. All run names must be unique within this version.
 
 ## Phone data utilities
 
