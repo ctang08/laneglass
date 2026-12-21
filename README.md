@@ -16,7 +16,7 @@ brew install libusbmuxd ffmpeg
 
 - For phone capture, [install Carthing GPS](ios/README.md#install-carthing-gps) from the included Xcode project.
 - For live guidance and new plans, [build Valhalla tiles](#build-routing-tiles) for your region.
-- For automatic camera calibration and pavement masks, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. Without these weights the basic preview uses the original default geometry and prints a warning.
+- For automatic camera calibration and pavement masks on phone and Mini footage, supply the HUST YOLOP model at `rendering/yolop-640-640.onnx`. Without these weights the basic preview uses the original default geometry and prints a warning.
 - For [iPhone trajectory labels](nn/0.12/README.md#iphone-reference-paths), [Bench2Drive Mini ground-truth ribbons](nn/0.12/README.md#bench2drive-mini-ground-truth-ribbons) and Mini training, follow the [Ribbon 0.12 setup](nn/README.md). Live preview uses map geometry and optional lane alignment.
 
 ## Project layout
@@ -211,6 +211,7 @@ From the repository root, these commands check the public entry points without l
 .venv/bin/python captures/record_drive.py --help
 .venv/bin/python rendering/live_navigation.py --help
 .venv/bin/python nn/0.12/phone_labels.py --help
+.venv/bin/python nn/0.12/mini_labels.py --help
 .venv/bin/python nn/0.12/mini_ribbons.py --help
 .venv/bin/python nn/0.12/train.py --help
 ```

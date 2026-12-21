@@ -1,6 +1,6 @@
 # Ribbon 0.12
 
-This version reconstructs the driven path from future frames on [iPhone](phone_labels.py). The predictor and Mini training procedure carry over from 0.11. Future poses, reference pixels, masks and offline calibration are supervision data only. They must never enter the streaming model.
+This version reconstructs the driven path from future frames on [iPhone](phone_labels.py) and [Bench2Drive Mini](mini_labels.py). The predictor and Mini training procedure carry over from 0.11. Future poses, reference pixels, masks and offline calibration are supervision data only. They must never enter the streaming model.
 
 ## iPhone reference paths
 
@@ -46,7 +46,20 @@ For each image, project the vehicle's subsequent 3D positions through the curren
 | `stations.npz` | One row per frame and 15 columns at 5 m intervals through 75 m. `uv` holds native column and row, including hidden points, or NaN outside the image. `future_valid` and `in_frame` record availability. `route_eligible` also requires plan coverage and agreement within 1.5 m. `target_valid` adds the road visibility condition. `target` holds 320 × 180 column and row indices or −1. |
 | `previews/` | One JPEG per town and an MP4 for each split at nominal 10 fps. Teal shows the visible line, orange shows the excluded part and white dots mark eligible Ribbon stations. Only the previews use thicker strokes. |
 
-The [trainer](train.py) computes station labels from the simulator by default. It can instead [read the exported stations and exclude reviewed points](#training-with-audited-stations). Both paths apply a shared availability mask across the pose variants. The PNGs are for dense line supervision.
+The [trainer](train.py) computes station labels from the simulator by default. It can instead [read the exported stations and exclude reviewed points](#training-with-audited-stations). Both paths apply a shared availability mask across the pose variants. The PNGs are for dense line supervision. The [sensor reconstruction](#bench2drive-mini-reference-paths) below is a separate experiment.
+
+## Bench2Drive Mini reference paths
+
+Install the [model dependencies](../README.md#setup) and supply the YOLOP weights for pavement and vehicle masks. Use a new output folder. Add `--download` to fetch missing Mini archives. The default dataset root is `data/bench2drive_mini`.
+
+```sh
+.venv/bin/python nn/0.12/mini_labels.py \
+    --output captures/predictions/ribbon_012/new_mini_run
+```
+
+The [Mini adapter](mini.py) reads front RGB, camera calibration, reported GPS, compass, speed and gyro. It assigns 0.1 s between frames because the clips lack per-frame timestamps. The sensor tracker accounts for the antenna offset. The generator converts CARLA east/south coordinates to east/north, tracks pavement with the same backward flow and fusion as on the phone, and projects onto the current camera using its rigid mount and a flat road. It excludes simulator poses, world-to-camera transforms and semantic labels from the estimates.
+
+Each town has the four files above plus `gps_imu.npz`, the same 2–60 m trace with visual updates disabled. Both traces are independent of the route. Mini exports `ribbon.npz` at **every frame**. A separate filter checks that each station falls within the plan and within 1.5 m of the corresponding near-command path. It also requires an in-frame pixel outside detected vehicle boxes and at least 50% visual support by distance. The plan is reconstructed from the whole clip. These offline labels remain separate from the simulator supervision used by the trainer. Generation leaves the predictor and checkpoints unchanged.
 
 ## Inference
 
