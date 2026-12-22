@@ -133,7 +133,7 @@ In `coverage.json`, town counts show exclusions, eligible points after exclusion
 
 ## Use one frame at a time
 
-Set `PYTHONPATH=nn/0.12` when running Python from the repository root. Pass a metric map polyline, a calibrated mount and timestamped motion observations. Use CARLA axes, with x east, y south and radians increasing clockwise from x. The mount maps camera forward, right and up into the corresponding vehicle axes. GPS x and y refer to the antenna. Set its forward offset relative to the vehicle origin in metres.
+Set `PYTHONPATH=nn/0.12` when running Python from the repository root. Pass a metric map polyline, a calibrated mount and timestamped motion observations. Use CARLA axes, with x east, y south and radians increasing clockwise from x. The mount maps camera forward, right and up into the corresponding vehicle axes. GPS x and y refer to the antenna. Set its forward and right offsets relative to the vehicle origin in metres.
 
 ```python
 from pipeline import RibbonPipeline
@@ -152,3 +152,29 @@ for image_rgb, time_s, x, y, yaw, speed, yaw_rate in frames:
 ```
 
 The [frame interface](pipeline.py) accepts uint8 RGB and returns the baseline and corrected pose, observation count, graph, projection and predicted distribution. The dense output has shape 1 × 15 × 180 × 320. Each planned station sums to one. Unavailable stations sum to zero. The probability maps are experimental and have no safety calibration.
+
+## Normalize a phone camera
+
+[ForwardView](camera_view.py) optionally gives both visual branches and the map encoder the same level, forward view as a 70° horizontal field of view training camera. Supply a mount and lens in the decoded image orientation for each exposure. The [live mount estimator](../../README.md#automatic-camera-calibration) estimates height and angles. Measure the forward and lateral offsets of the lens and GPS receiver from a common vehicle reference. Positive values point forward and right. For a phone serving as both camera and receiver, using the same position for both is a first approximation. A separate receiver needs its own position.
+
+```python
+from camera_view import ForwardView, phone_camera
+from pose import Reading
+
+camera = phone_camera(
+    mount, image_rgb.shape, lens=[fx, fy, cx, cy],
+    forward_m=lens_forward_m, right_m=lens_right_m,
+)
+reading = Reading(
+    time_s, x, y, yaw, speed, yaw_rate,
+    antenna_forward=gps_forward_m, antenna_right=gps_right_m,
+)
+frame = pipeline.step(image_rgb, reading, ForwardView(camera))
+map_pixels, predicted_pixels = frame.source_lines()
+```
+
+Pass the original RGB frame to `step`. The pipeline rotates the image rays using the measured yaw, pitch and roll and matches the training lens before processing the image. The optical center stays at the physical lens. Translation enters the 3D projection and the tracker subtracts the rotated antenna offset from each GPS position. If GPS positions already refer to the vehicle origin, leave both antenna offsets at zero. Omitting `lens` uses the mount's horizontal field of view and assumes centered optics.
+
+`frame.plan` and the probability grid stay in the model view. `source_lines()` returns the corrected map and the highest-probability whole path in original video pixels. Break the overlay at NaNs. Rays outside either image are unavailable for map anchors and lane fitting. For a separately cached encoder, extract fresh features from `view.warp(image_rgb)` and project the route with that same `view`. Use `view.to_source` after decoding to full-resolution view pixels.
+
+This rotation handles angular changes without estimating scene depth. The camera still sees the world from its actual position. A single rotation cannot undo parallax, recover hidden pixels, correct an inaccurate GPS fix or locate a lane within the mapped road. Road projection still assumes locally flat pavement. The phone reference exporter traces the phone's motion, so the original reference remains an estimate of that path.

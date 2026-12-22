@@ -25,6 +25,7 @@ class Reading:
     speed: float  # m/s
     yaw_rate: float  # rad/s
     antenna_forward: float = 0.0  # relative to vehicle reference
+    antenna_right: float = 0.0  # metres, in vehicle axes, independent of GPS noise
 
 
 class Route:
@@ -200,7 +201,8 @@ class Tracker:
             raise ValueError("Non-finite motion observation")
         dt = 0 if self.last is None else reading.time - self.last.time
         heading = wrap(reading.yaw)
-        gps = np.array([reading.x, reading.y]) - axes(heading)[:, 0] * reading.antenna_forward
+        lever = [reading.antenna_forward, reading.antenna_right]
+        gps = np.array([reading.x, reading.y]) - axes(heading) @ lever
         if self.previous is None or not 0 < dt <= 0.4:
             nav = np.r_[gps, heading]
             prior = nav.copy()

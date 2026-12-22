@@ -56,6 +56,7 @@
 !/nn/0.12/
 /nn/0.12/*
 !/nn/0.12/README.md
+!/nn/0.12/camera_view.py
 !/nn/0.12/mini.py
 !/nn/0.12/mini_labels.py
 !/nn/0.12/mini_ribbons.py

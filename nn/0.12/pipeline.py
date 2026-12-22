@@ -8,9 +8,10 @@ import numpy as np
 import torch
 
 from nn.shared.road_graph import graph, sample
-from pose import Estimate, Tracker, lane_centers
+from camera_view import ForwardView
+from pose import Camera, Estimate, Tracker, lane_centers
 from pretrain import Segmenter
-from ribbon012 import RGB_SIZE, Prediction, Ribbon012
+from ribbon012 import HEIGHT, RGB_SIZE, WIDTH, Prediction, Ribbon012
 
 
 def resize_rgb(image):
@@ -48,6 +49,19 @@ class Frame:
     pose: Estimate
     plan: PlanInputs
     prediction: Prediction
+    camera: Camera | ForwardView
+
+    def source_lines(self):
+        """Pose-corrected map and best whole path, both in original camera pixels."""
+        pred = self.prediction
+        best = pred.probabilities[0].argmax()
+        grid = pred.paths[0, best].cpu().numpy()
+        scale = np.array([self.camera.width / WIDTH, self.camera.height / HEIGHT])
+        path = (grid + 0.5) * scale - 0.5
+        path[~pred.planned[0].cpu().numpy()] = np.nan
+        if isinstance(self.camera, ForwardView):
+            return self.camera.to_source(self.plan.pixels), self.camera.to_source(path)
+        return self.plan.pixels, path
 
 
 class RibbonPipeline:
@@ -74,9 +88,11 @@ class RibbonPipeline:
     def step(self, image, observation, camera):
         if image.shape[:2] != (camera.height, camera.width):
             raise ValueError("Calibration and image dimensions disagree")
+        if isinstance(camera, ForwardView):
+            image = camera.warp(image)
         rgb = torch.from_numpy(resize_rgb(image)[None]).to(self.device).float() / 255
         probability = self.segmenter(rgb).softmax(1)[0].cpu().numpy()
         lanes = lane_centers(probability, camera)
         state, plan = update(self.tracker, observation, camera, lanes)
         features = (torch.from_numpy(t[None]).to(self.device) for t in plan[:3])
-        return Frame(state, plan, self.model(rgb, *features))
+        return Frame(state, plan, self.model(rgb, *features), camera)
