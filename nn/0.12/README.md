@@ -178,3 +178,25 @@ Pass the original RGB frame to `step`. The pipeline rotates the image rays using
 `frame.plan` and the probability grid stay in the model view. `source_lines()` returns the corrected map and the highest-probability whole path in original video pixels. Break the overlay at NaNs. Rays outside either image are unavailable for map anchors and lane fitting. For a separately cached encoder, extract fresh features from `view.warp(image_rgb)` and project the route with that same `view`. Use `view.to_source` after decoding to full-resolution view pixels.
 
 This rotation handles angular changes without estimating scene depth. The camera still sees the world from its actual position. A single rotation cannot undo parallax, recover hidden pixels, correct an inaccurate GPS fix or locate a lane within the mapped road. Road projection still assumes locally flat pavement. The phone reference exporter traces the phone's motion, so the original reference remains an estimate of that path.
+
+## Align the map with the occupied lane before attention
+
+[Lane alignment](lane_map.py) is an optional step after the GPS/IMU and lane-based pose update. Supply current frame boundary curves in native pixels, a registered lane probability map, or both. The detector is external to this step. Use the physical camera to interpret native pixels even when the predictor uses a level view.
+
+```python
+from lane_map import observe
+from pipeline import RibbonPipeline
+
+pipeline = RibbonPipeline.load(checkpoint, route, align_lane=True)
+for image_rgb, reading, camera, curves, paint in stream:
+    lane = observe(camera, curves=curves, paint=paint, width_m=3.6)
+    frame = pipeline.step(image_rgb, reading, camera, lane=lane)
+    map_pixels, prediction = frame.source_lines()
+    print(frame.alignment.source, frame.alignment.shift_m)
+```
+
+Use `curves=()` when there are no polylines and `paint=None` when there is no probability map. Each curve is an array of (column, row) points. A lower resolution probability map must cover the same uncropped image. `observe` intersects rays with the local ground plane at 6–13 m. It looks for the nearest consistent boundaries on either side. A plausible pair supplies a midpoint. For a single usable edge it offsets by half the assumed lane width, then averages that lateral position at 7 m with the vehicle center. An edge can be a curb, and a lane estimate can be wrong. The assumed width is configurable.
+
+After two consistent observations, the aligner estimates a lateral shift from the difference between the detected center and the planned route at 5 and 10 m. It caps the shift at 3.6 m, preserves near curvature and tapers the change to zero by 40 m or the next mapped junction, whichever comes first. It declines ambiguous headings and nearby decisions. Missing evidence fades to the original map within 0.5 seconds. Reset the pipeline when changing plans.
+
+The route graph and projected attention anchors both use the adjusted geometry. The stored route, GPS pose, reference trace and model weights stay unchanged. The default pipeline still uses its original pose stage alone. Treat aligned paths on unmarked streets, hills and forks as experimental.
