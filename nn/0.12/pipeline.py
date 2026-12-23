@@ -9,7 +9,6 @@ import torch
 
 from nn.shared.road_graph import graph, sample
 from camera_view import ForwardView
-from lane_map import Alignment, LaneAligner
 from pose import Camera, Estimate, Tracker, lane_centers
 from pretrain import Segmenter
 from ribbon012 import HEIGHT, RGB_SIZE, WIDTH, Prediction, Ribbon012
@@ -29,9 +28,8 @@ class PlanInputs(NamedTuple):
     pixels: np.ndarray
 
 
-def reproject(route, pose, camera, alignment=Alignment()):
+def reproject(route, pose, camera):
     progress, path = route.local(pose)
-    path = alignment.apply(path)
     nodes, arms, _ = graph(route, progress, pose[2] + np.pi / 2, path)
     r, f = sample(path).T
     uv, inside = camera.project(np.column_stack((f, r, np.zeros_like(f))))
@@ -52,7 +50,6 @@ class Frame:
     plan: PlanInputs
     prediction: Prediction
     camera: Camera | ForwardView
-    alignment: Alignment = Alignment()
 
     def source_lines(self):
         """Pose-corrected map and best whole path, both in original camera pixels."""
@@ -70,15 +67,14 @@ class Frame:
 class RibbonPipeline:
     """Camera → frozen lane detector → tracker → map queries + trainable RGB → distribution."""
 
-    def __init__(self, route, segmenter, model, device="cpu", *, align_lane=False):
+    def __init__(self, route, segmenter, model, device="cpu"):
         self.device = device
         self.segmenter = segmenter.eval().to(device)
         self.model = model.eval().to(device)
         self.tracker = Tracker(route)
-        self.aligner = LaneAligner() if align_lane else None
 
     @classmethod
-    def load(cls, path, route, device="cpu", *, align_lane=False):
+    def load(cls, path, route, device="cpu"):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         if checkpoint["version"] not in ("Ribbon 0.12", "Ribbon 0.11", "Ribbon 0.2"):
             raise ValueError("Expected a Ribbon 0.12 checkpoint")
@@ -86,13 +82,10 @@ class RibbonPipeline:
         segmenter.load_state_dict(checkpoint["detector"])
         model = Ribbon012(blank_rgb=checkpoint["blank_rgb"])
         model.load_state_dict(checkpoint["model"])
-        return cls(route, segmenter, model, device, align_lane=align_lane)
+        return cls(route, segmenter, model, device)
 
     @torch.inference_mode()
-    def step(self, image, observation, camera, *, lane=None):
-        """Native RGB and optional independent occupied-lane evidence in vehicle metres."""
-        if lane is not None and self.aligner is None:
-            raise ValueError("Enable align_lane to use an occupied lane")
+    def step(self, image, observation, camera):
         if image.shape[:2] != (camera.height, camera.width):
             raise ValueError("Calibration and image dimensions disagree")
         if isinstance(camera, ForwardView):
@@ -100,12 +93,6 @@ class RibbonPipeline:
         rgb = torch.from_numpy(resize_rgb(image)[None]).to(self.device).float() / 255
         probability = self.segmenter(rgb).softmax(1)[0].cpu().numpy()
         lanes = lane_centers(probability, camera)
-        state = self.tracker.step(observation, lanes)
-        alignment = Alignment()
-        if self.aligner is not None:
-            alignment = self.aligner.step(
-                self.tracker.route, state.corrected, observation.time, lane
-            )
-        plan = reproject(self.tracker.route, state.corrected, camera, alignment)
+        state, plan = update(self.tracker, observation, camera, lanes)
         features = (torch.from_numpy(t[None]).to(self.device) for t in plan[:3])
-        return Frame(state, plan, self.model(rgb, *features), camera, alignment)
+        return Frame(state, plan, self.model(rgb, *features), camera)
