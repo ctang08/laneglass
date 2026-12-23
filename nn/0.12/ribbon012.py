@@ -1,4 +1,4 @@
-"""Cross-attention over RGB and pose-corrected navigation for Ribbon 0.12."""
+"""Cross-attention over image features and projected navigation for Ribbon 0.12."""
 
 from typing import NamedTuple
 
@@ -125,6 +125,19 @@ class Ribbon012(nn.Module):
 
     def forward(self, rgb, nodes, arms, map_uv):
         return Prediction.from_logits(self.logits(rgb, nodes, arms, map_uv), nodes, map_uv)
+
+
+class FeatureRibbon(Ribbon012):
+    """Ribbon 0.12 head for a 7 by 12 grid of 384-channel frozen features."""
+
+    def __init__(self):
+        super().__init__()
+        # Preserve the same seed state for batch shuffling as in the original 0.12 run.
+        with torch.random.fork_rng(devices=[]):
+            self.visual = nn.Sequential(nn.Conv2d(384, 48, 1), nn.GroupNorm(4, 48), nn.SiLU())
+
+    def visual_tokens(self, features):
+        return self.visual(features).flatten(2).transpose(1, 2)
 
 
 def trajectory_nll(logits, target, valid):

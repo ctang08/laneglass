@@ -11,7 +11,7 @@ from nn.shared.road_graph import graph, sample
 from camera_view import ForwardView
 from pose import Camera, Estimate, Tracker, lane_centers
 from pretrain import Segmenter
-from ribbon012 import HEIGHT, RGB_SIZE, WIDTH, Prediction, Ribbon012
+from ribbon012 import HEIGHT, RGB_SIZE, WIDTH, FeatureRibbon, Prediction, Ribbon012
 
 
 def resize_rgb(image):
@@ -52,7 +52,7 @@ class Frame:
     camera: Camera | ForwardView
 
     def source_lines(self):
-        """Pose-corrected map and best whole path, both in original camera pixels."""
+        """Projected map and best whole path, both in original camera pixels."""
         pred = self.prediction
         best = pred.probabilities[0].argmax()
         grid = pred.paths[0, best].cpu().numpy()
@@ -64,8 +64,50 @@ class Frame:
         return self.plan.pixels, path
 
 
+class DinoPipeline:
+    """Base 50 inference with the GPS/IMU projection and frozen DINOv2-S/14."""
+
+    def __init__(self, route, backbone, model, device="cpu"):
+        self.device = device
+        self.backbone = backbone.eval().requires_grad_(False).to(device)
+        self.model = model.eval().to(device)
+        self.tracker = Tracker(route)
+        self.mean = torch.tensor([0.485, 0.456, 0.406], device=device)[None, :, None, None]
+        self.std = torch.tensor([0.229, 0.224, 0.225], device=device)[None, :, None, None]
+
+    @classmethod
+    def load(cls, path, route, backbone_path, device="cpu"):
+        from dinov2.hub.backbones import dinov2_vits14
+
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        if state.get("kind") != "dino":
+            raise ValueError("Expected a Ribbon 0.12 DINOv2 feature checkpoint")
+        model = FeatureRibbon()
+        model.load_state_dict(state["model"])
+        backbone = dinov2_vits14(pretrained=False)
+        backbone.load_state_dict(torch.load(backbone_path, map_location="cpu", weights_only=True))
+        return cls(route, backbone, model, device)
+
+    @torch.inference_mode()
+    def step(self, image, observation, camera):
+        if image.dtype != np.uint8 or image.shape != (camera.height, camera.width, 3):
+            raise ValueError("Expected uint8 RGB matching the calibrated camera")
+        if isinstance(camera, ForwardView):
+            image = camera.warp(image)
+        state = self.tracker.step(observation, ())
+        plan = reproject(self.tracker.route, state.navigation, camera)
+        rgb = cv2.resize(image, (336, 196), interpolation=cv2.INTER_AREA)
+        rgb = torch.from_numpy(rgb).unsqueeze(0).permute(0, 3, 1, 2).to(self.device).float() / 255
+        tokens = self.backbone.forward_features((rgb - self.mean) / self.std)["x_norm_patchtokens"]
+        # Match the Base 50 float16 patch cache and pooled input to FeatureRibbon.
+        grid = tokens.half().float().transpose(1, 2).reshape(1, 384, 14, 24)
+        visual = torch.nn.functional.avg_pool2d(grid, 2).half().float()
+        features = (torch.from_numpy(t[None]).to(self.device) for t in plan[:3])
+        return Frame(state, plan, self.model(visual, *features), camera)
+
+
 class RibbonPipeline:
-    """Camera → frozen lane detector → tracker → map queries + trainable RGB → distribution."""
+    """Original RGB checkpoint interface with its historical lane-based pose fit."""
 
     def __init__(self, route, segmenter, model, device="cpu"):
         self.device = device

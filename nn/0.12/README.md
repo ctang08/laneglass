@@ -63,6 +63,49 @@ Each town has the four files above plus `gps_imu.npz`, the same 2–60 m trace w
 
 ## Inference
 
+### DINOv2 with GPS and IMU
+
+Use [DinoPipeline](pipeline.py) for the Base 50 DINOv2-S/14 checkpoint. The tracker uses GPS, heading, speed and gyroscope measurements. Camera calibration determines the projection. This path takes no lane observations and has no occupancy-based map shift. The original Base training inputs included a lane pose fitter. It accepted no lane observations on the earlier iPhone test drive.
+
+```text
+GPS + IMU → vehicle pose ──┐
+Navigation route ──────────┴→ sample 15 stations → RoadGraph + camera projection → queries
+                                                                                    ↓
+Camera RGB → frozen DINOv2-S/14 → pool patches → 84 visual tokens ───────────→ cross-attention
+                                                                                    ↓
+                                                              3 path scores + pixel distributions
+```
+
+Install the DINOv2 package or add the local DINOv2 source root to `PYTHONPATH` alongside `nn/0.12`. Supply local ViT-S/14 and Base 50 DINOv2 head weights. The separate [RGB checkpoint interface](#use-one-frame-at-a-time) remains available for older models.
+
+```python
+from pipeline import DinoPipeline
+from pose import Reading, Route
+
+pipe = DinoPipeline.load(head_path, Route(plan_xy), backbone_path)
+for image_rgb, camera, t, x, y, yaw, speed, yaw_rate in frames:
+    frame = pipe.step(image_rgb, Reading(t, x, y, yaw, speed, yaw_rate), camera)
+    map_xy, predicted_xy = frame.source_lines()
+    heatmaps = frame.prediction.pixels()  # [1, 15, 180, 320]
+```
+
+The [PyTorch head](ribbon012.py) is `FeatureRibbon`, a subclass of `Ribbon012`. Feed it four tensors for batched inference.
+
+| Tensor | Shape | Meaning |
+| --- | --- | --- |
+| Pooled DINOv2 features | B × 384 × 7 × 12 | 336 × 196 RGB, 14 × 24 patches, 2 × 2 average pooling |
+| Route nodes | B × 15 × 8 | 5 m spacing, direction, curvature, maneuvers and validity |
+| Junction arms | B × 15 × 6 × 5 | Up to six incident edges per station when available |
+| Projected map | B × 15 × 2 | Normalized camera pixels, with missing stations masked |
+
+A 1 × 1 convolution, GroupNorm and SiLU turn the pooled features into 84 tokens of width 48. [RoadGraph](../shared/road_graph.py) produces a 24-value embedding per station. A linear layer combines it with two direction values and the reciprocal station index. Adding the projected map embedding gives 15 queries of width 48.
+
+Four heads attend to the image. Three favor patches close to the projected point at different scales. One has no spatial bias. The network concatenates each query and its context and uses a 96 → 64 → 64 MLP. A masked average gives three scores for the whole trajectory. Each station predicts horizontal and vertical center offsets and spreads for each candidate.
+
+The row and column softmaxes still assign probability only to image pixels. A center outside the frame gives a peak at the corresponding edge. The path probabilities weight the three candidate distributions. Missing or offscreen **map projections** still have zero mass. For a drawable line, `source_lines()` selects the most probable whole path and maps its peaks back to the original frame.
+
+### Historical RGB pipeline
+
 A front camera serves two roles. Painted lane boundaries help locate the vehicle on the planned route. After the pose update, the route queries attend to the original RGB image to refine the trajectory in camera pixels. This is an offline navigation experiment. The live driving preview is separate.
 
 ```text
@@ -81,7 +124,7 @@ RGB → trainable visual encoder ─────→ Cross-attention
                           Three paths and pixel probabilities
 ```
 
-## Pose and projection
+## RGB pose and projection
 
 The [tracker](pose.py) borrows the route and lane alignment idea from [OLRA](https://arxiv.org/abs/2606.16101v1). It is an adaptation. OLRA initializes with GPS and includes a temporal jerk term. This implementation continues to use bounded GPS innovations and carries the previous correction forward with a decaying motion prior. It runs three robust Gauss–Newton updates on the current position and yaw.
 
@@ -93,7 +136,7 @@ The [tracker](pose.py) borrows the route and lane alignment idea from [OLRA](htt
 
 The fit depends on local flat ground and a lane-like planned centerline. A road-level route, a lane change or parallel road can violate that assumption. Nearest-segment matching has no global branch disambiguation. Along a straight road, lane paint alone provides little information about distance traveled.
 
-## Cross-attention
+## RGB cross-attention
 
 [The trajectory model](ribbon012.py) receives the corrected graph and pixels, and processes the full 192 × 108 RGB view again. It starts with a copy of the detector CNN weights. Only this second copy is fine-tuned during trajectory training. The first detector remains frozen so the pose and the projection cannot change as the second branch learns.
 
@@ -133,6 +176,8 @@ In `coverage.json`, town counts show exclusions, eligible points after exclusion
 
 ## Use one frame at a time
 
+The following example uses the historical RGB checkpoint with a paired-paint pose update. Use `DinoPipeline` above to bypass lane fitting.
+
 Set `PYTHONPATH=nn/0.12` when running Python from the repository root. Pass a metric map polyline, a calibrated mount and timestamped motion observations. Use CARLA axes, with x east, y south and radians increasing clockwise from x. The mount maps camera forward, right and up into the corresponding vehicle axes. GPS x and y refer to the antenna. Set its forward and right offsets relative to the vehicle origin in metres.
 
 ```python
@@ -155,7 +200,7 @@ The [frame interface](pipeline.py) accepts uint8 RGB and returns the baseline an
 
 ## Normalize a phone camera
 
-[ForwardView](camera_view.py) optionally gives both visual branches and the map encoder the same level, forward view as a 70° horizontal field of view training camera. Supply a mount and lens in the decoded image orientation for each exposure. The [live mount estimator](../../README.md#automatic-camera-calibration) estimates height and angles. Measure the forward and lateral offsets of the lens and GPS receiver from a common vehicle reference. Positive values point forward and right. For a phone serving as both camera and receiver, using the same position for both is a first approximation. A separate receiver needs its own position.
+[ForwardView](camera_view.py) optionally gives the image encoder and the projected map the same level, forward view with a 70° horizontal field of view. Supply a mount and lens in the decoded image orientation for each exposure. The [live mount estimator](../../README.md#automatic-camera-calibration) estimates height and angles. Measure the forward and lateral offsets of the lens and GPS receiver from a common vehicle reference. Positive values point forward and right. For a phone serving as both camera and receiver, using the same position for both is a first approximation. A separate receiver needs its own position.
 
 ```python
 from camera_view import ForwardView, phone_camera
