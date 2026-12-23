@@ -11,7 +11,7 @@ from nn.shared.road_graph import N, RoadGraph
 RGB_SIZE = (192, 108)  # width, height
 WIDTH, HEIGHT = 320, 180
 MODES = 3
-MAX_OFFSET = 0.10  # fraction of image width / height
+OFFSET_UNIT = 0.10  # normalized image units per raw output, shared by both decoders
 
 
 def planned_stations(nodes, map_uv):
@@ -96,6 +96,10 @@ class Ribbon012(nn.Module):
         image = torch.zeros_like(rgb) if self.blank_rgb else rgb * 2 - 1
         return self.visual(image).flatten(2).transpose(1, 2)
 
+    def offsets(self, raw):
+        """Historical RGB heads use bounded corrections."""
+        return OFFSET_UNIT * raw.tanh()
+
     def logits(self, rgb, nodes, arms, map_uv):
         """map_uv contains only the current projected plan, never the driven trace."""
         tokens = self.visual_tokens(rgb) + self.position
@@ -112,7 +116,7 @@ class Ribbon012(nn.Module):
         mask = planned[..., None].to(features.dtype)
         scores = self.score((features * mask).sum(1) / mask.sum(1).clamp_min(1))
         params = self.locations(features).reshape(len(rgb), N, MODES, 4).transpose(1, 2)
-        centers = uv[:, None] + MAX_OFFSET * params[..., :2].tanh()
+        centers = uv[:, None] + self.offsets(params[..., :2])
         u, v = centers.unbind(-1)
         sx, sy = params[..., 2:].sigmoid().unbind(-1)
 
@@ -130,14 +134,25 @@ class Ribbon012(nn.Module):
 class FeatureRibbon(Ribbon012):
     """Ribbon 0.12 head for a 7 by 12 grid of 384-channel frozen features."""
 
-    def __init__(self):
+    def __init__(self, *, linear_offsets=True):
         super().__init__()
+        self.register_buffer("linear_offsets", torch.tensor(linear_offsets, dtype=torch.bool))
         # Preserve the same seed state for batch shuffling as in the original 0.12 run.
         with torch.random.fork_rng(devices=[]):
             self.visual = nn.Sequential(nn.Conv2d(384, 48, 1), nn.GroupNorm(4, 48), nn.SiLU())
 
     def visual_tokens(self, features):
         return self.visual(features).flatten(2).transpose(1, 2)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        # Feature checkpoints saved before the linear decoder all used tanh.
+        state_dict.setdefault(prefix + "linear_offsets", torch.tensor(False))
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+    def offsets(self, raw):
+        # Keep the original slope at zero so only saturation changes. For
+        # example, a raw output of 3 moves the center by 30% of that axis.
+        return OFFSET_UNIT * torch.where(self.linear_offsets, raw, raw.tanh())
 
 
 def trajectory_nll(logits, target, valid):

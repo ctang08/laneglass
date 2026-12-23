@@ -102,6 +102,8 @@ A 1 × 1 convolution, GroupNorm and SiLU turn the pooled features into 84 tokens
 
 Four heads attend to the image. Three favor patches close to the projected point at different scales. One has no spatial bias. The network concatenates each query and its context and uses a 96 → 64 → 64 MLP. A masked average gives three scores for the whole trajectory. Each station predicts horizontal and vertical center offsets and spreads for each candidate.
 
+New DINOv2 heads start on the projected map and learn **uncapped horizontal and vertical corrections**. The center is `uv + 0.10 * raw` in normalized image coordinates. The scale preserves the previous slope at zero. For example, a horizontal output of −3 moves the center left by 30% of the frame width. No lane detector sets the direction or magnitude. The state dictionary stores `linear_offsets`. Older weights lack this field and automatically use their original `0.10 * tanh(raw)` decoder. Train a fresh `FeatureRibbon()` to learn larger corrections. Use `FeatureRibbon(linear_offsets=False)` for a matched capped control.
+
 The row and column softmaxes still assign probability only to image pixels. A center outside the frame gives a peak at the corresponding edge. The path probabilities weight the three candidate distributions. Missing or offscreen **map projections** still have zero mass. For a drawable line, `source_lines()` selects the most probable whole path and maps its peaks back to the original frame.
 
 ### Historical RGB pipeline
