@@ -4,7 +4,9 @@
 
 ## Folder layout
 
-The public version lives in `nn/0.12/` and shares code in `nn/shared/`. Each development version keeps its own local `tests/` folder. The original RGB experiment is now `nn/0.10/` (formerly 0.1) and lane-based pose correction is `nn/0.11/` (formerly 0.2). The old run directories retain their original names and the loaders accept the original checkpoint tags. The first RibbonNet remains under `nn/0.0/`. Additional trials live under `nn/models/<name>/`. Only the active version and shared dependencies are published.
+Only the active version in `nn/0.12/` and its shared code in `nn/shared/` are published. The first RibbonNet remains under `nn/0.0/`. The original RGB experiment is now `nn/0.10/` (formerly 0.1) and lane-based pose correction is `nn/0.11/` (formerly 0.2). Saved runs and checkpoint tags keep their original names.
+
+Local Ribbon trials live under their version folder. For example, `nn/0.14/` contains `0.14.0/`, `0.14.1_2s/` and `0.14.2_3s/`. Each variant keeps its own README, dependencies and `tests/`. Reserve `nn/models/<name>/` for helpers such as CondLaneNet and IPM.
 
 ## Setup
 
